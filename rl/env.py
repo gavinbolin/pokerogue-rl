@@ -49,6 +49,8 @@ class RewardConfig:
     caught_wave_scale: float = 1.0  # x per_wave / boss terms for a wave ended by a catch
     hp_keep: float = 0.0  # x (party HP fraction at battle end / at battle start, clipped to [0, 1]); won battles only
     faint_penalty: float = 0.0  # per own mon that newly faints (any battle, fled or not)
+    damage: float = 0.0  # x foe HP fraction removed (HP bars, as the live UI shows); a foe that leaves the field
+    #                      after our fight command counts its remaining bar; nothing for catches / fleeing
 
     @classmethod
     def from_any(cls, x):
@@ -62,7 +64,7 @@ class RewardConfig:
 RUN_SLOT = 21
 FIGHT_SLOTS = set(range(0, 10))  # move:i, tera:i, struggle
 BALL_SLOTS = set(range(16, 21))
-COMPONENTS = ("wave", "boss", "exp", "win", "hp_keep", "faint", "hp_delta", "step", "wipe", "limit")
+COMPONENTS = ("wave", "boss", "exp", "win", "hp_keep", "faint", "hp_delta", "step", "wipe", "limit", "dmg")
 COUNTERS = ("cmd", "run", "fight", "ball", "switch", "won", "fled", "caught", "levels")
 
 
@@ -72,6 +74,12 @@ def party_levels(obs: dict) -> dict:
 
 def party_fainted(obs: dict) -> set:
     return {m.get("id") for m in obs.get("party") or [] if m.get("fainted") or (m.get("hp") or 0) <= 0}
+
+
+def enemy_hp(obs: dict) -> dict:
+    """Foe HP fractions keyed by (field slot, species, level): the obs has no foe id."""
+    return {(e.get("fieldIndex"), e.get("species"), e.get("level")): float(e.get("hpFrac") or 0.0)
+            for e in obs.get("enemies") or []}
 
 
 def party_hp_frac(obs: dict) -> float:
@@ -170,6 +178,7 @@ class PokeRogueEnv(gym.Env):
         self._levels, self._fainted = party_levels(o), party_fainted(o)
         self._battle_start_hp, self._battle_open, self._last_cmd = self.hp, d.get("kind") != "reward", None
         self._foes = len(o.get("enemies") or [])
+        self._enemy = enemy_hp(o)
         self._outcome_scale = 1.0
         self._fresh = (self._observe(d), self._info({"kind": d.get("kind")}))
         return self._fresh
@@ -231,6 +240,13 @@ class PokeRogueEnv(gym.Env):
         gained = sum(max(lv - self._levels[i], 0) for i, lv in levels.items() if i in self._levels)
         self.cnt["levels"] += gained
         comp["exp"] += min(cfg.exp_per_level * gained, cfg.exp_step_cap)
+        enemy = enemy_hp(o)
+        if cfg.damage and self._last_cmd is not None and self._last_cmd not in BALL_SLOTS and self._last_cmd != RUN_SLOT:
+            dealt = 0.0
+            for k, prev in self._enemy.items():
+                dealt += max(prev - enemy[k], 0.0) if k in enemy else (prev if not new_wave or d.get("kind") == "reward" else 0.0)
+            comp["dmg"] += cfg.damage * dealt
+        self._enemy = enemy
         fainted = party_fainted(o)
         comp["faint"] -= cfg.faint_penalty * len({i for i in fainted - self._fainted if i in self._levels})
         # battle end: the reward screen (won / caught) or a new wave without one (fled, or no rewards)

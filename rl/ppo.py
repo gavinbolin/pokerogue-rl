@@ -183,6 +183,7 @@ def main():
     ap.add_argument("--caught-wave-scale", type=float, default=1.0, help="x wave/boss reward for a wave ended by a catch")
     ap.add_argument("--hp-keep", type=float, default=0.5, help="x party HP kept over a won battle (end/start, <= 1)")
     ap.add_argument("--faint-penalty", type=float, default=0.3, help="per own mon that faints")
+    ap.add_argument("--damage", type=float, default=0.0, help="x foe HP fraction removed by our fight commands")
     ap.add_argument("--wipe-penalty", type=float, default=0.0)
     ap.add_argument("--hp-delta", type=float, default=0.0)
     ap.add_argument("--step-cost", type=float, default=0.001)
@@ -236,7 +237,7 @@ def main():
     reward = RewardConfig(per_wave=a.per_wave, boss_bonus=a.boss_bonus, wipe_penalty=a.wipe_penalty, hp_delta=a.hp_delta,
                           step_cost=a.step_cost, limit_penalty=a.limit_penalty, major_boss_bonus=a.major_boss_bonus,
                           exp_per_level=a.exp_per_level, exp_step_cap=a.exp_step_cap, win_bonus=a.win_bonus, hp_keep=a.hp_keep,
-                          faint_penalty=a.faint_penalty, catch_bonus=a.catch_bonus,
+                          faint_penalty=a.faint_penalty, catch_bonus=a.catch_bonus, damage=a.damage,
                           fled_wave_scale=a.fled_wave_scale, caught_wave_scale=a.caught_wave_scale)
     args = vars(a) | {"reward": asdict(reward), "device": str(device), "run_dir": str(run_dir), "model_dir": str(model_dir)}
 
