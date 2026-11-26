@@ -43,6 +43,8 @@ export interface MonObs {
   fainted: boolean;
   teraType: string; // shown on the Tera button / summary
   tera: boolean; // terastallized now
+  fused: boolean; // spliced (DNA Splicers); Check Team can unsplice
+  evoPaused: boolean; // evolutions paused (Check Team toggle)
 }
 export interface EnemyObs {
   fieldIndex: number;
@@ -145,6 +147,8 @@ export function observe(scene: BattleScene): Observation {
     fainted: p.isFainted(),
     teraType: safe(() => enumName(PokemonType, p.getTeraType()), ""),
     tera: !!p.isTerastallized,
+    fused: safe(() => p.isFusion(), false),
+    evoPaused: !!(p as any).pauseEvolutions,
   }));
   const enemies = (battle ? scene.getEnemyField() : []).map((p, fieldIndex) => ({
     fieldIndex,

@@ -32,7 +32,9 @@ import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { BattleScene as BattleSceneClass } from "#app/battle-scene";
 import * as BattleAnims from "#data/battle-anims";
 import { allMoves, modifierTypes } from "#data/data-lists";
+import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
 import { Gender } from "#data/gender";
+import { FormChangeItem } from "#enums/form-change-item";
 import { BattleStyle } from "#enums/battle-style";
 import { BattleType } from "#enums/battle-type";
 import { BiomeId } from "#enums/biome-id";
@@ -122,8 +124,10 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   onRepeat checks and every throw caught. With this on, that counter (capture phase only)
  *                   fires onRepeat `repeat` times like Phaser, honours stop() (failCatch) and only then
  *                   onComplete (catch). Same battle-seed RNG calls, in the same order, as live.
+ *   check_team    - the reward screen's Check Team button (party CHECK mode): swap order, pause /
+ *                   unpause evolution, unsplice, release, form-change item toggles (Mega / G-Max ...)
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -175,6 +179,8 @@ export class EndlessEnv {
   private pendingForget: number | null = null;
   /** Held-item transfer in progress (party screen in MODIFIER_TRANSFER mode): what's picked so far. */
   private xfer: { from?: number; item?: number | "all"; qty?: number; confirm?: boolean } = {};
+  /** Check Team screen state (party CHECK mode): picked mon and which menu / confirm is open. */
+  private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" } = {};
   private features_: Feature[];
   private pendingRelease: number | null = null;
   private step_ = 0;
@@ -211,9 +217,28 @@ export class EndlessEnv {
    * Test/screenshot helper, never used by logged runs: give the player items by modifierTypes key
    * (e.g. TERA_ORB, LOCK_CAPSULE; held items with `slot`), then re-read the pending decision.
    */
-  async debugGive(items: { name: string; count?: number; slot?: number; type?: number }[]): Promise<Decision | EndInfo> {
+  async debugGive(items: { name: string; count?: number; slot?: number; type?: number | string; into?: number }[]): Promise<Decision | EndInfo> {
     const scene = this.scene as any;
     for (const it of items) {
+      if (it.name === "FUSE") {
+        // splice party[into] into party[slot] as DNA Splicers do (the donor leaves the party)
+        const party = scene.getPlayerParty();
+        const a = party[it.slot ?? 0];
+        const b = party[it.into ?? 1];
+        if (!a || !b || a === b) {
+          throw new Error("FUSE needs two different party slots");
+        }
+        a.fuse(b); // also drops b (items move over) and queues b's moves as LearnMovePhases, as in the game
+        continue;
+      }
+      if (typeof it.type === "string") {
+        // e.g. FORM_CHANGE_ITEM with type "SABLENITE"
+        const v = (FormChangeItem as any)[it.type];
+        if (typeof v !== "number") {
+          throw new Error(`unknown item type ${it.type}`);
+        }
+        it.type = v;
+      }
       const f = (modifierTypes as any)[it.name];
       if (typeof f !== "function") {
         throw new Error(`unknown item ${it.name}`);
@@ -592,6 +617,10 @@ export class EndlessEnv {
       if (h.partyUiMode === PartyUiMode.DISCARD && this.has("item_discard")) {
         return this.discardDecision(phase, h);
       }
+      if (h.partyUiMode === PartyUiMode.CHECK && this.has("check_team")) {
+        // a modal form change (Check Team's item toggle) runs on top of the reward phase: wait for it
+        return name === "SelectModifierPhase" ? this.checkDecision(phase, h) : null;
+      }
       return this.partyDecision(phase, h);
     }
     if (mode === UiMode.SUMMARY && name === "LearnMovePhase" && typeof h.moveSelectFunction === "function" && this.pendingForget == null) {
@@ -829,6 +858,166 @@ export class EndlessEnv {
         press(0, 3),
       );
     }
+    // Check Team (rowCursor 0, cursor 2): the party in CHECK mode; always shown in the live game.
+    if (this.has("check_team")) {
+      this.add(p, { id: "check_team", label: "Check Team", data: { desc: "Check your team or use a form changing item." } }, () => {
+        this.chk = {};
+        return press(0, 2)();
+      });
+    }
+    return p;
+  }
+
+  // ---------------------------------------------------------------- Check Team (PartyUiMode.CHECK)
+
+  /** PartyUiHandler.isSwappable: a real slot whose mon can switch (not trapped / frenzied on the field). */
+  private swappable(s: number): boolean {
+    const q = this.scene.getPlayerParty()[s];
+    try {
+      return !!q && q.canSwitch();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The live Check Team screen from the reward screen, one pick per decision: mon -> option menu
+   * (Swap / Pause-Unpause Evolution / Unsplice / Release / Activate-Deactivate <form item>, in the game's
+   * order; Summary, Pokédex and Rename are info only and left out) -> swap target or Yes / No confirm.
+   * Effects are the handler's own: swapPartyMembers, pauseEvolutions toggle, unfuse, doRelease (minus the
+   * goodbye text), modifier.active toggle + triggerPokemonFormChange(item trigger, modal). "cancel" (Done)
+   * returns to the rewards.
+   */
+  private checkDecision(phase: any, h: AnyHandler): Pending {
+    const scene = this.scene;
+    const party = scene.getPlayerParty();
+    if (this.chk.slot != null && !party[this.chk.slot]) {
+      this.chk = {};
+    }
+    const c = this.chk;
+    const stage = c.slot == null ? "mon" : (c.stage ?? "options");
+    const mon = c.slot == null ? undefined : party[c.slot];
+    const forms = (q: PlayerPokemon): any[] => {
+      try {
+        return (h.getFormChangeItemsModifiers?.(q) ?? []) as any[];
+      } catch {
+        return [];
+      }
+    };
+    const monInfo = (q: PlayerPokemon) => ({
+      species: q.species.speciesId,
+      fused: q.isFusion(),
+      evoPaused: !!q.pauseEvolutions,
+      formItems: forms(q).map(m => ({ name: safeName(m), active: !!m.active })),
+    });
+    const prompt =
+      stage === "mon"
+        ? "Choose a Pokémon."
+        : stage === "options"
+          ? "Do what with this Pokémon?"
+          : stage === "swap"
+            ? "Choose a Pokémon."
+            : stage === "release"
+              ? `Do you really want to release ${mon!.name}?`
+              : `Do you really want to unsplice ${mon!.fusionSpecies?.name ?? "it"} from ${mon!.species.name}? ${mon!.fusionSpecies?.name ?? "It"} will be lost.`;
+    const p = this.base(phase, "party", { sub: "CHECK", prompt, context: { stage, slot: c.slot } });
+    const refresh = () => {
+      try {
+        h.clearPartySlots?.();
+        h.populatePartySlots?.();
+      } catch {
+        /* UI only */
+      }
+    };
+    if (stage === "mon") {
+      party.forEach((q, s) => {
+        this.add(p, { id: `check_mon:${s}`, label: q.name, data: { slot: s, ...monInfo(q) } }, () => ((this.chk = { slot: s }), true));
+      });
+      this.add(p, { id: "cancel", label: "Done" }, () => {
+        this.chk = {};
+        return callOnce(h, "selectCallback", 6, PartyOption.CANCEL);
+      });
+      return p;
+    }
+    const s = c.slot!;
+    const q = mon!;
+    const back = () => this.add(p, { id: "back", label: stage === "options" ? "Cancel" : "Back" }, () => ((this.chk = stage === "options" ? {} : { slot: s }), true));
+    if (stage === "options") {
+      if (party.length >= 2 && this.swappable(s)) {
+        this.add(p, { id: "check_swap", label: "Swap" }, () => ((this.chk = { slot: s, stage: "swap" }), true));
+      }
+      const hasEvo = speciesDataRegistry.hasEvolutions(q.species.speciesId) || (q.isFusion() && !!q.fusionSpecies && speciesDataRegistry.hasEvolutions(q.fusionSpecies.speciesId));
+      if (hasEvo) {
+        this.add(p, { id: "check_evo", label: q.pauseEvolutions ? "Unpause Evolution" : "Pause Evolution", data: { paused: !!q.pauseEvolutions } }, () => {
+          q.pauseEvolutions = !q.pauseEvolutions;
+          this.chk = {};
+          return true;
+        });
+      }
+      if (q.isFusion()) {
+        this.add(p, { id: "check_unsplice", label: "Unsplice" }, () => ((this.chk = { slot: s, stage: "unsplice" }), true));
+      }
+      // release asks Yes / No for a benched (or not battle-allowed) mon; one on the field is refused. Sim guard (not in
+      // the live handler): never release the last battle-able mon, which would leave an unplayable (softlocked) run.
+      const othersCanFight = party.some((o, k) => k !== s && o.isAllowedInBattle());
+      if ((s >= scene.currentBattle.getBattlerCount() || !q.isAllowedInBattle()) && othersCanFight) {
+        this.add(p, { id: "check_release", label: "Release" }, () => ((this.chk = { slot: s, stage: "release" }), true));
+      }
+      forms(q).forEach((m, i) => {
+        this.add(p, { id: `check_form:${i}`, label: `${m.active ? "Deactivate" : "Activate"} ${safeName(m)}`, data: { item: safeName(m), active: !!m.active } }, () => {
+          const cur = forms(q)[i];
+          if (!cur) {
+            return false;
+          }
+          cur.active = !cur.active;
+          scene.triggerPokemonFormChange(q, SpeciesFormChangeItemTrigger, false, true);
+          this.chk = {};
+          return true;
+        });
+      });
+      back();
+      return p;
+    }
+    if (stage === "swap") {
+      party.forEach((t, k) => {
+        if (k !== s && this.swappable(k)) {
+          this.add(p, { id: `check_swap:${k}`, label: `Swap with ${t.name}`, data: { slot: k } }, () => {
+            if (typeof h.swapPartyMembers === "function") {
+              h.swapPartyMembers(s, k);
+            } else {
+              [party[s], party[k]] = [party[k], party[s]];
+              refresh();
+            }
+            this.chk = {};
+            return true;
+          });
+        }
+      });
+      back();
+      return p;
+    }
+    if (stage === "release") {
+      this.add(p, { id: "check_release_yes", label: "Yes" }, () => {
+        scene.removePartyMemberModifiers(s);
+        const released = party.splice(s, 1)[0];
+        released.destroy();
+        refresh();
+        if (h.cursor >= party.length) {
+          h.cursor = party.length - 1;
+        }
+        this.chk = {};
+        return true;
+      });
+      this.add(p, { id: "check_release_no", label: "No" }, () => ((this.chk = {}), true));
+      return p;
+    }
+    // unsplice confirm
+    this.add(p, { id: "check_unsplice_yes", label: "Yes" }, () => {
+      void q.unfuse().then(refresh);
+      this.chk = {};
+      return true;
+    });
+    this.add(p, { id: "check_unsplice_no", label: "No" }, () => ((this.chk = {}), true));
     return p;
   }
 
