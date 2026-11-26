@@ -110,9 +110,10 @@ legal action is applied automatically and counted as `forced`. If the game ever 
 |---|---|---|
 | `command` | battle turn per active mon | `move:i` (usable moves only), `switch:slot`, `ball:type` (wild, one foe, not in End), `run` (wild, not trapped), `struggle`; with a Tera Orb, while this arena's Tera is unused: `tera:i` / `tera:struggle` (Terastallize + that move; `context.teraType`) |
 | `target` | move needs a target in doubles | `target:BattlerIndex` |
-| `reward` | post-wave reward screen | `reward:i`, `shop:i` (affordable), `reroll` (affordable), `skip`, `transfer` (the "Manage Items" button, when some member holds a transferable item), `lock_rarities` (with a Lock Capsule: toggles Lock / Unlock Rarities, re-prices `reroll`, stays on the screen; `context.lockRarities`) |
+| `reward` | post-wave reward screen | `reward:i`, `shop:i` (affordable), `reroll` (affordable), `skip`, `transfer` (the "Manage Items" button, when some member holds a transferable item), `lock_rarities` (with a Lock Capsule: toggles Lock / Unlock Rarities, re-prices `reroll`, stays on the screen; `context.lockRarities`), `check_team` (the "Check Team" button, always shown) |
 | `party` (`sub` = PartyUiMode) | faint switch, item/TM/evo target, move PP target, … | `slot:s`, `slot:s/move:m`, `cancel` |
 | `party` / `MODIFIER_TRANSFER` | after `transfer`, one pick per decision; `context.stage` = `from` → `item` → `qty` (stacks only) → `to` | `xfer_from:s` / `cancel` (Done, back to the rewards) / `xfer_mode` (Switch to Discard); `xfer_item:i`, `xfer_item:all`; `xfer_qty:n`; `xfer_to:t`; `back` undoes the last pick |
+| `party` / `CHECK` | after `check_team`, one pick per decision; `context.stage` = `mon` → `options` → `swap` / `release` / `unsplice` | `check_mon:s` / `cancel` (Done, back to the rewards); options in the game's order: `check_swap` (Swap; 2+ mons, not trapped), `check_evo` (Pause / Unpause Evolution; species that evolve), `check_unsplice` (fused), `check_release` (benched or not battle-allowed), `check_form:i` (Activate / Deactivate a form-change item: Mega stone, G-Max, …), `back` (Cancel); `check_swap:t`; `check_release_yes` / `_no`, `check_unsplice_yes` / `_no` |
 | `party` / `DISCARD` | Manage Items toggled to Discard; `context.stage` = `from` → `item` → `qty` (stacks only) → `confirm` ("Are you sure you want to discard these items?") | `discard_from:s` / `cancel` (Done) / `xfer_mode` (Switch to Transfer); `discard_item:i`, `discard_item:all`; `discard_qty:n`; `discard_yes` / `discard_no` (back to the mon list); `back` |
 | `learn_move` | level-up / TM with 4 moves known: "Should a move be forgotten?" | `forget:i` (Yes + that move), `keep` (No / back out of the move list) |
 | `learn_move` / `stop_teaching` | after `keep`: "Stop trying to teach X?" | `stop` (Yes: not learned), `retry` (No: back to the question above) |
@@ -137,16 +138,29 @@ phase's own `toggleRerollLock` path, so the locked cost is the game's `getReroll
 ("All" = every item at full stacks), as the game's confirm does. Obs gains `terasUsed`, `lockRarities`, and
 `teraType` / `tera` per mon (`tera` for foes).
 
-Not exposed yet: Check Team (form-change items, unpause evolution, unsplice, reorder, release from the reward
-screen) and the run-history / summary screens. See "Browser parity" below.
+Check Team follows `PartyUiHandler` in CHECK mode during the reward phase: Swap uses the handler's
+`swapPartyMembers` (only mons that `canSwitch`), Pause / Unpause Evolution flips `pauseEvolutions`, Unsplice
+confirms then `unfuse()`s, Release confirms then removes the mon and its held items (a mon on the field is
+refused, as live shows "You can't release a Pokémon that's in battle!"), and a form item toggle flips the
+modifier's `active` and runs `triggerPokemonFormChange(item trigger, modal)`, so the Mega / G-Max change plays
+before you are back on the team list. Summary, Pokédex and Rename are info only and not listed. Obs gains
+`fused` and `evoPaused` per party mon. One sim guard that the live handler doesn't have: Release is not offered for the
+last mon that can still battle (live lets you release every member, which leaves a run that can't continue).
+In the Python action space (`rl/actions.py`, still 213 slots) `check_mon:s` / `check_swap:s` share the party-slot
+group, the release / unsplice Yes / No share the discard Yes / No slots, and `check_team` plus the option menu
+use the overflow slots; the observation encoder (2071 dims) sees the `CHECK` sub but not its stages.
 
-`debug_give` (server only, `{items: [{name, count?, slot?}]}` by `modifierTypes` key) gives items on an
+Not exposed yet: the summary / Pokédex / run-history screens (info only) and Rename. See "Browser parity" below.
+
+`debug_give` (server only, `{items: [{name, count?, slot?, type?}]}` by `modifierTypes` key; `type` names a
+generator's item such as `FORM_CHANGE_ITEM` + `"SABLENITE"`; `{name: "FUSE", slot, into}` splices two members)
+gives items on an
 **unlogged** run (`reset` with `log: false`); it is refused on logged runs, so no log contains it. `ui-shots`
 uses it to reach the Tera / Lock / Discard screens, since Tera Orbs and Lock Capsules are rare drops.
 
 **Live-UI features and old logs.** Actions added after the first runs were logged are grouped as features
 (`ALL_FEATURES` in `sim/env.ts`): `learn_confirm` (the stop-teaching confirm as its own decision),
-`item_transfer`, `tera`, `lock_rarities` and `item_discard`. Each feature only appends actions at the end of a
+`item_transfer`, `tera`, `lock_rarities`, `item_discard` and `check_team`. Each feature only appends actions at the end of a
 list, so a log keeps its indexes under the features it recorded. New runs use all of them and list them in the `start` record (`features`). A run whose
 `start` has no `features` is replayed without them, so its old decision sequence is reproduced exactly; when
 such a run is resumed, the server switches it to all features at that point and writes them into the `resume`
@@ -283,7 +297,8 @@ Runs, resume and review work as before:
 reward, battle text and, when they come up, catch-with-full-party, item target, doubles and game-over screens,
 then plays throwaway runs until it can show the learn-move flow (`8-*`) and Manage Items / transfer (`9-*`),
 and on an unlogged run with `debug_give` the Tera button and Tera fight menu (`10-*`), Lock / Unlock Rarities
-(`11-*`) and the Discard stages (`12-*`), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
+(`11-*`) and the Discard stages (`12-*`), and with a fixed team the Check Team screens (`13-*`: Mega stone toggle,
+pause evolution, unsplice, swap, release confirm), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
 
 ## Server API (for scripts and the future Python Gym env)
 
@@ -486,17 +501,16 @@ Stop-Train.bat                                         # ask every running train
 
 The goal is that a policy trained here can later drive the real browser game through an adapter. The action set
 should therefore become exactly the live UI's. Gaps on `v1.12.2.8`, with rough effort to add each to the env, the
-log format and the play UI (not implemented yet; Tera, Lock Rarities and item Discard are done):
+log format and the play UI (not implemented yet; Tera, Lock Rarities, item Discard and Check Team are done):
 
 | Gap | What the live game has | Effort |
 |---|---|---|
-| Check Team (reward screen) | Party in CHECK mode: Switch (reorder party), Unpause Evolution (species with evolutions), Unsplice (fused), Release, and one toggle per form-change item (Mega / G-Max / other; toggles `modifier.active` and triggers the form change), plus Summary / Pokédex / Rename (info only) | ~1 day (`check_*` actions, option sub-menu per mon, UI) |
 | Able / Not able labels | Transfer target list shows every member with Able / Not able; the env only offers the able ones | UI only |
-| Check team / summary / Pokédex | Informational screens from battle and reward | ~0.5 day UI only; no game effect, so no actions |
+| Summary / Pokédex / Rename | Informational screens from battle and Check Team, and nicknames | ~0.5 day UI only; no game effect, so no actions |
 | Starter select | Real starter screen with the account's unlocks: ability, nature, form, gender, shiny/variant, passive, egg moves, candy cost reductions | ~1–2 days to model starter config; the live account decides what is legal |
 | Settings parity | Battle style, EXP display, skip-seen-dialogue etc. affect which prompts appear | ~0.5 day (match a fixed settings profile) |
 | Browser adapter itself | Read on-screen state and press keys with animation timing | separate project, ~3–5 days |
 
 Everything already exposed (moves, switches, balls, run, targets, rewards, shop, reroll, skip, party targets,
-learn/forget and stop-teaching, held-item transfer and discard, Tera, Lock Rarities, release, biome / yes-no
-options) maps to live UI input.
+learn/forget and stop-teaching, held-item transfer and discard, Tera, Lock Rarities, Check Team (swap,
+evolution pause, unsplice, release, form items), release, biome / yes-no options) maps to live UI input.
