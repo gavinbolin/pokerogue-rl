@@ -12,7 +12,8 @@ Slot layout (N_ACTIONS = 213):
   4-7     tera:i                       Terastallize + move i
   8       tera:struggle
   9       struggle
-  10-15   party slot s (0..5)          switch:s, slot:s, release:s, xfer_from:s, xfer_to:s, discard_from:s
+  10-15   party slot s (0..5)          switch:s, slot:s, release:s, xfer_from:s, xfer_to:s, discard_from:s,
+                                       check_mon:s, check_swap:s (Check Team)
   16-20   ball:t (t 0..4)              POKE / GREAT / ULTRA / ROGUE / MASTER
   21      run
   22-25   target:b (BattlerIndex 0..3), 26 target:all
@@ -24,11 +25,14 @@ Slot layout (N_ACTIONS = 213):
   81-88   opt:i (0..7)                 biome choice / yes-no prompts
   89-104  item:i (0..15)               xfer_item:i, discard_item:i;  105 item:all (xfer_item:all, discard_item:all)
   106-115 qty:n (n 1..10)              xfer_qty:n, discard_qty:n
-  116 xfer_mode, 117 back, 118 cancel (Cancel / Done), 119 discard_yes, 120 discard_no
+  116 xfer_mode, 117 back, 118 cancel (Cancel / Done), 119 Yes (discard_yes, check_release_yes,
+          check_unsplice_yes), 120 No (discard_no, check_release_no, check_unsplice_no)
   121-168 slot:s/relearn:k             6 x 8 (Memory Mushroom)
   169-204 splice:i+j                   6 x 6 (DNA Splicers)
   205-212 overflow                     any id that is unknown, out of range, or collides with an
-                                       already-used slot, in list order (counted in `stats`)
+                                       already-used slot, in list order (counted in `stats`), e.g. the
+                                       reward screen's check_team and the Check Team option menu
+                                       (check_swap / check_evo / check_unsplice / check_release / check_form:i)
 
 Ids that don't fit even the overflow are dropped from the mask (never seen in 200-run stress tests).
 """
@@ -61,12 +65,16 @@ _SINGLE = {
     "cancel": 118,
     "discard_yes": 119,
     "discard_no": 120,
+    "check_release_yes": 119,
+    "check_release_no": 120,
+    "check_unsplice_yes": 119,
+    "check_unsplice_no": 120,
 }
 # (regex, base, limit, extra) ; slot = base + n for 0 <= n < limit
 _INDEXED = [
     (re.compile(r"^move:(\d+)$"), 0, 4),
     (re.compile(r"^tera:(\d+)$"), 4, 4),
-    (re.compile(r"^(?:switch|slot|release|xfer_from|xfer_to|discard_from):(\d+)$"), 10, 6),
+    (re.compile(r"^(?:switch|slot|release|xfer_from|xfer_to|discard_from|check_mon|check_swap):(\d+)$"), 10, 6),
     (re.compile(r"^ball:(\d+)$"), 16, 5),
     (re.compile(r"^target:(\d+)$"), 22, 4),
     (re.compile(r"^reward:(\d+)$"), 27, 8),
