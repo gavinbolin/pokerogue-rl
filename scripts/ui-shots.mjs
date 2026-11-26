@@ -296,6 +296,57 @@ try {
   if (r.decision) {
     await api("abandon");
   }
+
+  // 7. Check Team from the reward screen: Mega stone toggle, pause evolution, unsplice, swap, release confirm.
+  // Unlogged run with a fixed team (Sableye, Bulbasaur, Charmander, Squirtle) and debug_give (Sablenite on
+  // Sableye, Squirtle spliced into Charmander). As live, the item starts active: Sableye goes Mega after that reward.
+  r = await api("reset", { seed: `${v.seed}-p3`, policy: "human", log: false, team: [302, 1, 4, 7] });
+  r = await stepUntil(r, d => d.kind === "reward", pickCmd);
+  if (r.decision) {
+    r = await api("debug_give", { items: [{ name: "FORM_CHANGE_ITEM", slot: 0, type: "SABLENITE" }, { name: "FUSE", slot: 2, into: 3 }] });
+    r = await api("step", { index: find("skip") });
+    r = await stepUntil(r, d => d.kind === "reward", pickCmd);
+  }
+  if (r.decision && find("check_team") >= 0) {
+    await load();
+    await toBottom("check_team");
+    await shot("13-reward-check-team");
+    const go = async (id, name) => {
+      const i = find(id);
+      if (i < 0) {
+        console.log(`(check team: no ${id}; have ${r.decision?.actions.map(a => a.id).join(",")})`);
+        return false;
+      }
+      r = await api("step", { index: i });
+      if (name) {
+        await load();
+        await shot(name);
+      }
+      return true;
+    };
+    await go("check_team", "13-check-team");
+    await go("check_mon:0", "13-check-options-mega"); // Swap / Deactivate Sablenite / Cancel
+    await go("check_form:0", "13-check-mega-reverted"); // modal form change back, on the team list
+    await go("check_mon:0");
+    await go("check_form:0", "13-check-mega-again"); // Activate: Mega Sableye again
+    await go("check_mon:2", "13-check-options-fused"); // Swap / Pause Evolution / Unsplice / Release / Cancel
+    await go("check_evo");
+    await go("check_mon:2");
+    await go("check_unsplice", "13-check-unsplice-confirm");
+    await go("check_unsplice_yes", "13-check-unspliced");
+    await go("check_mon:2");
+    await go("check_swap", "13-check-swap-target");
+    await go("check_swap:0", "13-check-swapped");
+    await go("check_mon:2");
+    await go("check_release", "13-check-release-confirm");
+    await go("check_release_no");
+    await go("cancel", "13-check-done"); // back on the reward screen
+  } else {
+    console.log("(check team not offered)");
+  }
+  if (r.decision) {
+    await api("abandon");
+  }
 } finally {
   try {
     ws?.close();
