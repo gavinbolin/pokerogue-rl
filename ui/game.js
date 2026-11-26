@@ -1008,7 +1008,7 @@ class TransferListScreen extends ListScreen {
     super(d, idxs, title, false, labelFn, "");
     this.noMsg = true;
     this.party = new PartyScreen(d, { filter: () => false, prompt: title, back: true, cancelLabel: "Back" });
-    this.party.cursor = d.context?.from ?? 0;
+    this.party.cursor = d.context?.from ?? d.context?.slot ?? 0;
     const backIdx = findAction(d, "back");
     if (backIdx >= 0) {
       this.items.push({ label: "Back", act: () => choose(backIdx) });
@@ -1036,6 +1036,30 @@ function transferScreen(d) {
   const it = d.context?.item === "all" ? "all items" : items[d.context?.item]?.name ?? "the item";
   const qty = d.context?.qty ? ` x${d.context.qty}` : "";
   const s = new PartyScreen(d, { filter: a => a.id.startsWith("xfer_to:"), cancelId: "back", cancelLabel: "Back", prompt: `Give ${it}${qty} to?` });
+  return s;
+}
+/** Check Team (party CHECK mode): mon -> option menu -> swap target / Yes-No confirm. */
+function checkScreen(d) {
+  const stage = d.context?.stage;
+  const ids = pre => d.actions.map((a, i) => (a.id.startsWith(pre) ? i : -1)).filter(i => i >= 0);
+  if (stage === "mon") {
+    return new PartyScreen(d, { filter: a => a.id.startsWith("check_mon:"), cancelId: "cancel", cancelLabel: "Done", prompt: d.prompt });
+  }
+  if (stage === "swap") {
+    return new PartyScreen(d, { filter: a => a.id.startsWith("check_swap:"), cancelId: "back", cancelLabel: "Back", prompt: d.prompt });
+  }
+  if (stage === "options") {
+    const opts = d.actions.map((a, i) => (a.id.startsWith("check_") ? i : -1)).filter(i => i >= 0);
+    const s = new TransferListScreen(d, opts, d.prompt);
+    if (s.items.length && s.items[s.items.length - 1].label === "Back") {
+      s.items[s.items.length - 1].label = "Cancel";
+    }
+    return s;
+  }
+  const yes = d.actions.findIndex(a => a.id.endsWith("_yes"));
+  const no = d.actions.findIndex(a => a.id.endsWith("_no"));
+  const s = new TransferListScreen(d, [yes, no].filter(i => i >= 0), d.prompt);
+  s.back = () => choose(no);
   return s;
 }
 /** Manage Items in Discard mode: mon -> item / All -> quantity -> "Are you sure?" Yes / No. */
@@ -1081,9 +1105,18 @@ class RewardScreen extends Screen {
     this.cursor = this.items.indexOf(this.rows[this.row]?.[this.col]);
   }
   nav(dx, dy) {
-    // the bottom-right window (Reroll / Skip / Manage Items / Lock Rarities) is a vertical list
-    if (dy && this.row === 2 && this.col + dy >= 0 && this.col + dy < this.rows[2].length) {
+    // the bottom-right window (Reroll / Skip / Manage Items / Check Team / Lock Rarities): a vertical list,
+    // or two columns of up to three when there are more than three buttons
+    const nb = this.rows[2].length;
+    const per = nb > 3 ? Math.ceil(nb / 2) : nb;
+    if (this.row === 2 && dy && this.col + dy >= 0 && this.col + dy < nb && Math.floor((this.col + dy) / per) === Math.floor(this.col / per)) {
       this.col += dy;
+      this.sync();
+      return;
+    }
+    if (this.row === 2 && dx && nb > 3) {
+      const k = this.col + dx * per;
+      this.col = k >= 0 && k < nb ? k : this.col;
       this.sync();
       return;
     }
@@ -1139,22 +1172,25 @@ class RewardScreen extends Screen {
     }
     // bottom: description + reroll / skip window
     const cur = this.items[this.cursor];
-    const desc = cur?.a?.data?.desc ?? (cur?.a?.id === "reroll" ? "Roll new rewards." : cur?.a?.id === "skip" ? "Take nothing this wave." : cur?.a?.id === "transfer" ? "Manage Pokémon held items (Transfer/Discard)." : "");
-    html.push(`<div class="msgbox"></div><div class="txt msgtext smalltxt" style="width:186px;line-height:10px!important;top:140px">${esc(desc)}</div>`);
-    // Reroll / Skip / Manage Items / Lock Rarities (the window grows with the buttons the game shows)
+    const desc = cur?.a?.data?.desc ?? (cur?.a?.id === "reroll" ? "Roll new rewards." : cur?.a?.id === "skip" ? "Take nothing this wave." : cur?.a?.id === "transfer" ? "Manage Pokémon held items (Transfer/Discard)." : cur?.a?.id === "check_team" ? "Check your team or use a form changing item." : "");
     const n = this.rows[2].length;
-    const step = n > 3 ? 11 : 14;
-    const wy = Math.min(132, 180 - (n * step + 9));
-    const ty = n > 3 ? 5 : 8;
-    html.push(win(206, wy, 114, 180 - wy));
+    const grid = n > 3;
+    html.push(`<div class="msgbox"></div><div class="txt msgtext smalltxt" style="width:${grid ? 116 : 186}px;line-height:10px!important;top:140px">${esc(desc)}</div>`);
+    // Reroll / Skip / Manage Items / Check Team / Lock Rarities: one column for up to three buttons,
+    // otherwise a wider window with two columns of up to three
+    const per = grid ? Math.ceil(n / 2) : n;
+    const wx = grid ? 130 : 206;
+    html.push(win(wx, 132, 320 - wx, 48));
     const locked = resp?.decision?.context?.lockRarities;
     this.rows[2].forEach((it, k) => {
       const i = this.items.indexOf(it);
       const sel = i === this.cursor;
-      const label = it.a.id === "reroll" ? `Reroll ₽${it.a.data?.cost ?? ""}${locked ? " (lock)" : ""}` : it.label;
-      html.push(`<div class="txt item" data-i="${i}" style="left:222px;top:${wy + ty + k * step}px">${esc(label)}</div>`);
+      const label = it.a.id === "reroll" ? `Reroll ₽${it.a.data?.cost ?? ""}${locked && !grid ? " (lock)" : ""}` : it.label;
+      const x = wx + 16 + Math.floor(k / per) * 94;
+      const y = per > 2 ? 137 + (k % per) * 13 : 140 + (k % per) * 14; // three rows fit the 48px window at 13px
+      html.push(`<div class="txt item" data-i="${i}" style="left:${x}px;top:${y}px">${esc(label)}</div>`);
       if (sel) {
-        html.push(cursorAt(213, wy + ty + 1 + k * step));
+        html.push(cursorAt(x - 9, y + 1));
       }
     });
     if (resp?.decision?.obs) {
@@ -1192,6 +1228,9 @@ function rootScreen(d) {
     case "target":
       return new TargetScreen(d);
     case "party":
+      if (d.sub === "CHECK" && d.context?.stage) {
+        return checkScreen(d);
+      }
       if (d.sub === "DISCARD" && d.context?.stage) {
         return discardScreen(d);
       }
