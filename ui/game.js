@@ -197,14 +197,14 @@ async function send(cmd, args) {
   }
 }
 
-function choose(index) {
+function choose(index, extra = {}) {
   const d = resp?.decision;
   if (!d || busy || index == null || index < 0 || index >= d.actions.length) {
     return;
   }
   screenStack = [];
   renderUi();
-  send("step", { index, expect: d.actions[index].id, thinkMs: Math.round(performance.now() - decisionShownAt) });
+  send("step", { index, expect: d.actions[index].id, thinkMs: Math.round(performance.now() - decisionShownAt), ...extra });
 }
 
 // ------------------------------------------------------------------ message playback
@@ -442,7 +442,7 @@ function drawInfos(want, layout) {
     const top = mini ? 68 + k * 30 : 87;
     parts.push(`<div class="info" id="info-${key}" style="left:180px;top:${top}px;width:130px;height:42px">
       <img class="px" src="${A(`ui/${mini ? "pbinfo_player_mini" : "pbinfo_player"}.png`)}" style="left:0;top:0">
-      <div class="txt dark" style="left:15px;top:5px">${esc(p.name)}${vis?.shiny ? ' <span style="color:#f8d030!important">★</span>' : ""}</div>
+      <div class="txt dark" style="left:15px;top:5px">${esc(p.nickname ?? p.name)}${vis?.shiny ? ' <span style="color:#f8d030!important">★</span>' : ""}</div>
       <div class="txt dark smalltxt" style="left:93px;top:12px">Lv${p.level}</div>
       <div class="status" style="left:15px;top:16px;${statusCss(p.status)}"></div>
       <div style="left:69px;top:20px;width:48px;height:2px"><div class="bar" style="left:0;top:0"></div></div>
@@ -577,12 +577,12 @@ class CommandScreen extends Screen {
     this.cols = 2;
     const has = pre => d.actions.some(a => a.id === pre || a.id.startsWith(`${pre}:`));
     const run = findAction(d, "run");
-    const known = /^(move|struggle|ball|switch|run|tera)(:|$)/;
+    const known = /^(move|struggle|ball|switch|baton|run|tera)(:|$)/;
     const other = d.actions.map((a, i) => ({ a, i })).filter(x => !known.test(x.a.id));
     this.items = [
       { label: "Fight", enabled: has("move") || has("struggle"), act: () => (has("move") ? push(new FightScreen(d)) : choose(findAction(d, "struggle"))) },
       { label: "Ball", enabled: has("ball"), act: () => push(new BallScreen(d)) },
-      { label: "Pokémon", enabled: has("switch"), act: () => push(new PartyScreen(d, { filter: a => a.id.startsWith("switch:"), back: true, prompt: "Choose a Pokémon to switch in." })) },
+      { label: "Pokémon", enabled: has("switch"), act: () => push(new PartyScreen(d, { filter: a => a.id.startsWith("switch:") || a.id.startsWith("baton:"), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
       { label: "Run", enabled: run >= 0, act: () => choose(run) },
     ];
     if (other.length) {
@@ -791,14 +791,14 @@ class PartyScreen extends Screen {
       }
     });
     this.items = party.map((p, s) => ({
-      label: p.name,
+      label: p.nickname ?? p.name,
       enabled: this.bySlot[s].length > 0,
       act: () => {
         const acts = this.bySlot[s];
-        if (acts.length === 1) {
+        if (acts.length === 1 && !o.menu) {
           choose(acts[0]);
         } else {
-          push(new ListScreen(d, acts, `${p.name}:`, true, a => a.label.replace(`${p.name}: `, "")));
+          push(new ListScreen(d, acts, o.menu ? "Do what with this Pokémon?" : `${p.nickname ?? p.name}:`, true, o.menu ?? (a => a.label.replace(`${p.name}: `, ""))));
         }
       },
     }));
@@ -853,14 +853,14 @@ class PartyScreen extends Screen {
       if (main) {
         html.push(`<div class="pslot-main item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
           <div id="picon-${s}" style="left:2px;top:4px"></div>
-          <div class="txt" style="left:34px;top:8px">${esc(p.name)}</div>
+          <div class="txt" style="left:34px;top:8px">${esc(p.nickname ?? p.name)}</div>
           <div class="txt smalltxt" style="left:34px;top:21px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
           <div class="php" style="left:6px;top:33px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
           <div class="txt smalltxt" style="right:8px;top:41px">${p.hp}/${p.maxHp}</div>${held}</div>`);
       } else {
         html.push(`<div class="pslot item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
           <div id="picon-${s}" style="left:4px;top:-4px"></div>
-          <div class="txt" style="left:44px;top:1px">${esc(p.name)}</div>
+          <div class="txt" style="left:44px;top:1px">${esc(p.nickname ?? p.name)}</div>
           <div class="txt smalltxt" style="left:44px;top:14px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
           <div class="php" style="left:68px;top:15px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
           <div class="txt smalltxt" style="right:14px;top:4px">${p.hp}/${p.maxHp}</div>${held}</div>`);
@@ -950,6 +950,14 @@ class ListScreen extends Screen {
       (rows > maxRows ? `<div class="txt smalltxt" style="left:${x + width - 30}px;top:${y + h - 10}px">${this.cursor + 1}/${rows}</div>` : "")
     );
   }
+}
+
+/** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
+function switchOption(a) {
+  if (a.id.startsWith("baton:") || a.data?.baton) {
+    return "Pass Baton";
+  }
+  return /^(Send out|Send Out|Switch to) /.test(a.label) ? "Send Out" : a.label;
 }
 
 /** A list of hand-made entries [{label, act}] (not 1:1 with actions); `back` runs on X / Esc. */
@@ -1048,8 +1056,13 @@ function checkScreen(d) {
   if (stage === "swap") {
     return new PartyScreen(d, { filter: a => a.id.startsWith("check_swap:"), cancelId: "back", cancelLabel: "Back", prompt: d.prompt });
   }
+  if (stage === "rename") {
+    return new RenameScreen(d);
+  }
   if (stage === "options") {
-    const opts = d.actions.map((a, i) => (a.id.startsWith("check_") ? i : -1)).filter(i => i >= 0);
+    // live order: (Summary) Swap (Pokédex) Rename Pause Evolution Unsplice Release form items, then Cancel
+    const rank = id => ["check_swap", "check_rename", "check_evo", "check_unsplice", "check_release"].indexOf(id.replace(/:.*/, "")) >>> 0;
+    const opts = d.actions.map((a, i) => (a.id.startsWith("check_") ? i : -1)).filter(i => i >= 0).sort((i, j) => rank(d.actions[i].id) - rank(d.actions[j].id) || i - j);
     const s = new TransferListScreen(d, opts, d.prompt);
     if (s.items.length && s.items[s.items.length - 1].label === "Back") {
       s.items[s.items.length - 1].label = "Cancel";
@@ -1061,6 +1074,58 @@ function checkScreen(d) {
   const s = new TransferListScreen(d, [yes, no].filter(i => i >= 0), d.prompt);
   s.back = () => choose(no);
   return s;
+}
+/** Rename Pokémon (RenameFormUiHandler): Nickname input prefilled with the shown name, Rename / Cancel. */
+class RenameScreen extends Screen {
+  constructor(d) {
+    super();
+    this.d = d;
+    this.value = d.context?.name ?? "";
+    this.ok = findAction(d, "check_rename_ok");
+    this.no = findAction(d, "check_rename_cancel");
+    this.items = [
+      { label: "Rename", act: () => choose(this.ok, { text: this.value }) },
+      { label: "Cancel", act: () => choose(this.no) },
+    ];
+    this.cols = 2;
+    this.back = () => choose(this.no);
+  }
+  render() {
+    const [x, y, w, h] = [80, 40, 160, 76];
+    const btn = (k, bx) => `<div class="txt item" data-i="${k}" style="left:${bx}px;top:${y + 58}px">${this.items[k].label}</div>`;
+    return (
+      win(x, y, w, h) +
+      `<div class="txt" style="left:${x + 10}px;top:${y + 8}px">Rename Pokémon</div>` +
+      `<div class="txt smalltxt" style="left:${x + 10}px;top:${y + 26}px">Nickname</div>` +
+      `<input id="rename-in" maxlength="20" value="${esc(this.value)}" style="position:absolute;left:${x + 52}px;top:${y + 22}px;width:${w - 62}px;height:12px;font:16px emerald,monospace;line-height:12px;padding:0 2px;border:1px solid #6b5a73;background:#f8f8f8;color:#404040">` +
+      btn(0, x + 28) + btn(1, x + 98) +
+      cursorAt((this.cursor ? x + 98 : x + 28) - 9, y + 59)
+    );
+  }
+  afterRender() {
+    const el = document.getElementById("rename-in");
+    if (!el) {
+      return;
+    }
+    el.oninput = () => (this.value = el.value);
+    el.onkeydown = ev => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        this.activate(0);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.back();
+      } else if (ev.key === "ArrowDown" || ev.key === "Tab") {
+        ev.preventDefault();
+        el.blur();
+      }
+    };
+    if (!this.focused) {
+      this.focused = true;
+      el.focus();
+      el.select();
+    }
+  }
 }
 /** Manage Items in Discard mode: mon -> item / All -> quantity -> "Are you sure?" Yes / No. */
 function discardScreen(d) {
@@ -1237,6 +1302,9 @@ function rootScreen(d) {
       if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
         return transferScreen(d);
       }
+      if (d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH") {
+        return new PartyScreen(d, { cancelId: "cancel", menu: switchOption });
+      }
       return new PartyScreen(d, { cancelId: "cancel" });
     case "catch_full":
       return new PartyScreen(d, {
@@ -1293,6 +1361,7 @@ function renderUi() {
     sprites.forEach(x => x.el.classList.remove("target"));
   }
   ui.innerHTML = s.render();
+  s.afterRender?.();
 }
 
 function openAllActions() {
