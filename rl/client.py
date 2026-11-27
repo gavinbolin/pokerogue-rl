@@ -56,8 +56,11 @@ class SimClient:
     def ping(self) -> dict:
         return self.call("ping")
 
-    def reset(self, seed=None, team=None, max_waves=None, obs=True, log=False, policy="agent", out=None, visual=False) -> dict:
-        """Start a run. Agent runs are unlogged by default (log=False), so nothing lands in runs/human."""
+    def reset(self, seed=None, team=None, max_waves=None, obs=True, log=False, policy="agent", out=None, visual=False,
+              features=None) -> dict:
+        """Start a run. Agent runs are unlogged by default (log=False), so nothing lands in runs/human.
+        features: list of live-UI features to enable (None = the server's default, all of them)."""
+        extra = {} if features is None else {"features": list(features)}
         return self.call(
             "reset",
             seed=None if seed is None else str(seed),
@@ -68,6 +71,7 @@ class SimClient:
             policy=policy,
             out=out,
             visual=visual,
+            **extra,
         )
 
     def step(self, index: int, expect: str | None = None) -> dict:

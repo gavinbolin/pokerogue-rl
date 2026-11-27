@@ -53,7 +53,7 @@ import torch.nn.functional as F
 from . import RUNS
 from .actions import N_ACTIONS
 from .encode import OBS_DIM
-from .env import COMPONENTS, COUNTERS, RewardConfig, make_vec_env
+from .env import COMPONENTS, COUNTERS, RewardConfig, make_vec_env, parse_feature_list
 from .policy import MaskedPolicy
 
 TRAIN_SEED_BASE = 100_000  # training seeds; eval seeds (9000+) are never used for training
@@ -190,6 +190,8 @@ def main():
     ap.add_argument("--limit-penalty", type=float, default=2.0)
     ap.add_argument("--max-wave-decisions", type=int, default=300, help="cut an episode after this many decisions in one wave (0 = sim's own cap)")
     ap.add_argument("--max-episode-seconds", type=float, default=900)
+    ap.add_argument("--exclude-features", default="check_team,rename",
+                    help="live-UI features left out of training and eval runs (comma list; 'none' = all on). Play.bat keeps all")
     # init / aux
     ap.add_argument("--resume", help="ppo checkpoint to continue from (model, optimizer, counters)")
     ap.add_argument("--init-bc", "--init", dest="init_bc", help="start from a BC or PPO model's weights (same hidden/layers); new counters and optimizer")
@@ -291,11 +293,21 @@ def main():
     def open_vec():
         log(f"[sim] starting {n} sim servers (recycled every {a.recycle_every} episodes; cold start ~25-60 s)")
         return make_vec_env(None, n=n, recycle_every=a.recycle_every, reward=reward, max_episode_seconds=a.max_episode_seconds,
-                            max_wave_decisions=a.max_wave_decisions or None)
+                            max_wave_decisions=a.max_wave_decisions or None,
+                            exclude_features=parse_feature_list(a.exclude_features) or ())
+
+    feats_logged = []  # log the resolved feature list once per process
 
     def fresh_reset():
         state["seed_block"] += 1
         o, _ = vec.reset(seed=TRAIN_SEED_BASE + 10_000 * state["seed_block"])
+        if not feats_logged:
+            try:
+                feats = vec.get_attr("features")[0]
+                log(f"[sim] features: {','.join(feats)} (excluded: {a.exclude_features or 'none'})")
+                feats_logged.append(True)
+            except Exception as e:  # noqa: BLE001 - logging only
+                log(f"[sim] features: could not read ({e})")
         return o
 
     def do_eval():

@@ -88,6 +88,18 @@ def party_hp_frac(obs: dict) -> float:
     return sum(max(m.get("hp") or 0, 0) for m in party) / mhp if mhp else 0.0
 
 
+# Live-UI features left out of training runs (Gavin, 2026-11-27): Check Team (bots wasted moves and released mons
+# with it) and Rename (bots can't type a name). Human play (Play.bat) keeps every feature. pass_baton stays on.
+TRAIN_EXCLUDED_FEATURES = ("check_team", "rename")
+
+
+def parse_feature_list(s: str | None):
+    """CLI helper: "" / None -> None (default), "none" -> (), else a comma list."""
+    if s is None or s == "":
+        return None
+    return () if s.strip().lower() == "none" else tuple(x.strip() for x in s.split(",") if x.strip())
+
+
 class PokeRogueEnv(gym.Env):
     metadata = {"render_modes": []}
 
@@ -95,9 +107,12 @@ class PokeRogueEnv(gym.Env):
                  max_waves: int | None = None, max_decisions: int = 20000, max_episode_seconds: float | None = None, team=None,
                  max_wave_decisions: int | None = None,
                  invalid_action: str = "raise", connect_retry_s: float = 30.0,
-                 base_port: int = 8800, recycle_every: int = 40):
+                 base_port: int = 8800, recycle_every: int = 40,
+                 features=None, exclude_features=TRAIN_EXCLUDED_FEATURES):
         """port=None: the env starts and owns its own sim server (ports base_port + 50*env_index ...),
-        replacing it every `recycle_every` episodes (see servers.RecyclingServer). port=N: use a running server."""
+        replacing it every `recycle_every` episodes (see servers.RecyclingServer). port=N: use a running server.
+        features=None: every feature the server has except `exclude_features` (default TRAIN_EXCLUDED_FEATURES);
+        a list: exactly those. The resolved list is in self.features after the first reset."""
         self.env_index, self.num_envs = env_index, num_envs
         self.server = None
         if port in (8765, 8766):
@@ -113,6 +128,9 @@ class PokeRogueEnv(gym.Env):
         self.max_episode_seconds = max_episode_seconds
         self.max_wave_decisions = max_wave_decisions  # Python-side cap on decisions within one wave (None = sim's own cap)
         self.invalid_action = invalid_action
+        self._features_req = None if features is None else tuple(features)
+        self._exclude = tuple(exclude_features or ())
+        self.features = None
         self.mapper = ActionMapper()
         self.observation_space = gym.spaces.Dict({
             "obs": gym.spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32),
@@ -162,7 +180,12 @@ class PokeRogueEnv(gym.Env):
             self.client = SimClient(self.port, connect_retry_s=30)
         self.sim_seed = self.base + self.episode * self.num_envs
         self.episode += 1
-        r = self.client.reset(seed=self.sim_seed, team=self.team, max_waves=self.max_waves)
+        if self.features is None:
+            have = list(self.client.ping().get("features") or [])
+            self.features = list(self._features_req) if self._features_req is not None else [f for f in have if f not in self._exclude]
+        r = self.client.reset(seed=self.sim_seed, team=self.team, max_waves=self.max_waves, features=self.features)
+        if list(r.get("features") or []) != self.features:
+            raise RuntimeError(f"sim server ran features {r.get('features')} instead of {self.features} (old server?)")
         self.decisions = 0
         self.wave_decisions = 0
         self.t_start = time.time()
