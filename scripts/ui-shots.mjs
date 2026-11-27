@@ -347,6 +347,66 @@ try {
   if (r.decision) {
     await api("abandon");
   }
+
+  // 8. Rename (Check Team) and the party switch options (Send Out / Pass Baton). Unlogged fixed-team run
+  // (Bulbasaur, Charmander, Squirtle). The nickname is typed into the Play UI's input like the live modal.
+  r = await api("reset", { seed: `${v.seed}-p4`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await stepUntil(r, d => d.kind === "command", pickCmd);
+  if (r.decision) {
+    await load();
+    await key("ArrowDown"); // Pokémon
+    await key("z");
+    await key("z"); // first benched mon -> option menu
+    await shot("14-switch-send-out"); // Send Out / Cancel
+    await key("x");
+    await key("x");
+    r = await api("debug_give", { items: [{ name: "BATON", slot: 0 }] });
+    await load();
+    await key("ArrowDown");
+    await key("z");
+    await key("z");
+    await shot("14-switch-pass-baton"); // Send Out / Pass Baton / Cancel (Baton held)
+    await key("x");
+    await key("x");
+    r = await api("debug_give", { items: [{ name: "MOVE", slot: 0, type: "BATON_PASS", into: 0 }] });
+    r = await api("step", { index: find("move:0") });
+    r = await stepUntil(r, d => d.kind === "party" || d.kind === "reward", d => (d.kind === "target" ? 0 : pickCmd(d)), 10);
+    if (r.decision?.kind === "party") {
+      await load();
+      await key("z");
+      await shot("14-faint-switch-pass-baton"); // Baton Pass move: the option is Pass Baton
+      await key("x");
+    } else {
+      console.log("(baton pass switch not reached)");
+    }
+  }
+  r = await stepUntil(r, d => d.kind === "reward", pickCmd);
+  if (r.decision && find("check_team") >= 0) {
+    r = await api("step", { index: find("check_team") });
+    r = await api("step", { index: find("check_mon:0") });
+    await load();
+    await shot("14-check-options-rename"); // Swap / Rename / Pause Evolution / Release / Cancel
+    r = await api("step", { index: find("check_rename") });
+    await load();
+    await shot("14-rename-input"); // Rename Pokémon, Nickname prefilled
+    await cdp("Input.insertText", { text: "Bulby" });
+    await sleep(200);
+    await shot("14-rename-typed");
+    await key("Enter");
+    await sleep(800);
+    r = await api("state");
+    await load();
+    await shot("14-renamed-team"); // team list shows Bulby
+    r = await api("step", { index: find("cancel") });
+    r = await stepUntil(r, d => d.kind === "command", pickCmd);
+    await load();
+    await shot("14-renamed-in-battle");
+  } else {
+    console.log("(rename: check team not offered)");
+  }
+  if (r.decision) {
+    await api("abandon");
+  }
 } finally {
   try {
     ws?.close();
