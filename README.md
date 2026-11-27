@@ -149,8 +149,13 @@ the shown name, input is cut to 20 characters and trimmed, and the name is store
 text travels in `step {index, text}` and is written to that `d` record as `text`, so resume replays it; a step
 without `text` keeps the prefilled name. Summary and Pokédex are info only and not listed. Obs gains `nickname`
 (only when set) and
-`fused` and `evoPaused` per party mon. One sim guard that the live handler doesn't have: Release is not offered for the
-last mon that can still battle (live lets you release every member, which leaves a run that can't continue).
+`fused` and `evoPaused` per party mon.
+
+**Deliberate sim-only deviation (kept, Gavin 2026-11-27): the release guard.** Release is not offered for the last
+mon that can still battle. The live game has no such rule and lets you release every member, which leaves a run
+that can't continue (random play did this and softlocked). This is the one place the sim's Check Team knowingly
+differs from live; a browser adapter must not assume live enforces it. Logs written before the guard (f312cdf) that
+release the last battle-ready mon no longer replay past that step.
 In the Python action space (`rl/actions.py`, still 213 slots) `check_mon:s` / `check_swap:s` share the party-slot
 group, the release / unsplice Yes / No share the discard Yes / No slots, and `check_team` plus the option menu
 use the overflow slots; the observation encoder (2071 dims) sees the `CHECK` sub but not its stages.
@@ -329,7 +334,7 @@ commands work as `POST /api` on the HTTP port.
 | `ping` | | session, gamePin, current runId |
 | `starters` | | `[{id, name, cost}]`, cap |
 | `preview` | `seed` | the seeded random team |
-| `reset` | `seed?`, `team?` (species ids, ≤ 15 pts), `policy?` (default `agent`), `log?` (default on for `human`), `obs?` (default true), `maxWaves?`, `out?` (inside runs/) | first decision |
+| `reset` | `seed?`, `team?` (species ids, ≤ 15 pts), `policy?` (default `agent`), `log?` (default on for `human`), `obs?` (default true), `maxWaves?`, `out?` (inside runs/), `features?` (live-UI feature list; default all; recorded in `start.features`) | first decision (+ `features` in effect) |
 | `step` | `index`, `expect?` (action id, rejects stale clicks), `thinkMs?`, `text?` (Rename's nickname; logged) | next decision or `end` |
 | `state` | | the current decision again |
 | `runs` / `review` / `resume` | `runId`, `policy?` | list, records without obs, replay-and-continue |
@@ -473,6 +478,12 @@ Stop-Train.bat                                         # ask every running train
 .venv\Scripts\python -m rl.evaluate --model runs\models\ppo-<ts>\best.pt --sample --episodes 50   # checkpoints load like BC models
 ```
 
+- **Features in training:** training and eval envs (`rl.env.PokeRogueEnv`, so `rl.ppo`, `rl.evaluate`, `rl.bc`
+  eval, `rl.action_stats`, `rl.throughput`) ask the server for every live-UI feature except `check_team` and `rename`
+  (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and release mons, and bots can't type
+  a name. `pass_baton` stays on (a real battle choice). `train.log` prints the resolved list (`[sim] features: ...`);
+  `--exclude-features none` turns everything on, or give another comma list. Play.bat / human recording keeps all
+  features. The 213-slot action layout and 2071-dim observation are unchanged.
 - **Model:** `MaskedPolicy` (2×256 MLP + LayerNorm, dropout 0) with its policy head over the 213 slots and its value
   head; orthogonal init with a 0.01-gain policy head, so the untrained policy is ~uniform over legal actions (= random).
 - **Algorithm:** clipped PPO with invalid-action masking (log-probs and entropy over legal slots only), GAE,
