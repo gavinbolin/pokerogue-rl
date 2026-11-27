@@ -14,7 +14,7 @@
  *   preview {seed}                         -> the seeded random team that seed would draw
  *   reset {seed?, team?, policy?, log?, obs?, maxWaves?, out?}
  *                                          -> start a run; returns the first decision (or end)
- *   step {index, expect?}                  -> apply legal action #index (expect = its id, checked)
+ *   step {index, expect?, text?}           -> apply legal action #index (expect = its id, checked; text = Rename's nickname)
  *   state                                  -> the current decision / end again (no side effects)
  *   runs {policy?}                         -> list logged runs under runs/<policy> (default human)
  *   review {runId, policy?}                -> a logged run's records without obs, for review
@@ -350,8 +350,9 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
         fail(`stale action: #${i} is ${d.actions[i].id}, not ${req.expect}`);
       }
       const t0 = Date.now();
-      r!.log?.write(decisionRecord(d, i, r!.o.withObs, req.thinkMs != null ? { thinkMs: Number(req.thinkMs) } : {}));
-      r!.current = await muted(() => r!.env.step(i));
+      const text = req.text != null ? String(req.text) : undefined;
+      r!.log?.write(decisionRecord(d, i, r!.o.withObs, { ...(req.thinkMs != null ? { thinkMs: Number(req.thinkMs) } : {}), ...(text != null ? { text } : {}) }));
+      r!.current = await muted(() => r!.env.step(i, { text }));
       if (r!.env.lastDecisionRejected) {
         r!.log?.write({ t: "rej", step: d.step, action: d.actions[i].id });
       }
@@ -467,7 +468,7 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
           if (d.step !== rec.step || d.actions[rec.chosen]?.id !== rec.action) {
             fail(`replay diverged at step ${rec.step} (expected ${rec.action}, got ${d.actions[rec.chosen]?.id ?? "nothing"})`);
           }
-          cur = await r.env.step(rec.chosen);
+          cur = await r.env.step(rec.chosen, { text: rec.text != null ? String(rec.text) : undefined });
         }
         // Play on with every live-UI feature, whatever the run started with.
         if (isDecision(cur) && ALL_FEATURES.some(f => !r.env.features.includes(f))) {

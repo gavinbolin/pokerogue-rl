@@ -41,6 +41,7 @@ import { BiomeId } from "#enums/biome-id";
 import { Button } from "#enums/buttons";
 import { Command } from "#enums/command";
 import { GameModes } from "#enums/game-modes";
+import { MoveId } from "#enums/move-id";
 import { PartyUiMode } from "#enums/party-ui-mode";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
@@ -107,6 +108,15 @@ export interface EndInfo {
   playSeconds: number;
 }
 
+/** The name the party screen shows: the nickname if one is set (as Pokemon.getNameToRender without illusion). */
+function monName(q: PlayerPokemon): string {
+  try {
+    return q.nickname ? q.getNameToRender({ useIllusion: false }) : q.name;
+  } catch {
+    return q.name;
+  }
+}
+
 export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndInfo).done;
 
 /**
@@ -126,8 +136,12 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   onComplete (catch). Same battle-seed RNG calls, in the same order, as live.
  *   check_team    - the reward screen's Check Team button (party CHECK mode): swap order, pause /
  *                   unpause evolution, unsplice, release, form-change item toggles (Mega / G-Max ...)
+ *   rename        - Check Team's Rename option: nickname input (Rename / Cancel). The typed name goes in
+ *                   step's `text` (logged with the decision); without it the prefilled current name is kept.
+ *   pass_baton    - party switch screen options as live: a command-menu switch from a mon holding a Baton
+ *                   adds "Pass Baton" (`baton:s`) under "Send Out" (`switch:s`); labels say Send Out / Pass Baton
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -180,7 +194,9 @@ export class EndlessEnv {
   /** Held-item transfer in progress (party screen in MODIFIER_TRANSFER mode): what's picked so far. */
   private xfer: { from?: number; item?: number | "all"; qty?: number; confirm?: boolean } = {};
   /** Check Team screen state (party CHECK mode): picked mon and which menu / confirm is open. */
-  private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" } = {};
+  private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" | "rename" } = {};
+  /** free text that came with the current step (Rename's nickname), or undefined */
+  private stepText: string | undefined;
   private features_: Feature[];
   private pendingRelease: number | null = null;
   private step_ = 0;
@@ -229,6 +245,16 @@ export class EndlessEnv {
           throw new Error("FUSE needs two different party slots");
         }
         a.fuse(b); // also drops b (items move over) and queues b's moves as LearnMovePhases, as in the game
+        continue;
+      }
+      if (it.name === "MOVE") {
+        // put move `type` (a MoveId name, e.g. "BATON_PASS") in move slot `into` (default 0) of party[slot]
+        const q = scene.getPlayerParty()[it.slot ?? 0];
+        const id = (MoveId as any)[String(it.type)];
+        if (!q || typeof id !== "number") {
+          throw new Error(`MOVE needs a party slot and a MoveId name (got ${it.type})`);
+        }
+        q.setMove(it.into ?? 0, id);
         continue;
       }
       if (typeof it.type === "string") {
@@ -372,7 +398,7 @@ export class EndlessEnv {
 
   // ---------------------------------------------------------------- stepping
 
-  async step(index: number): Promise<Decision | EndInfo> {
+  async step(index: number, extra: { text?: string } = {}): Promise<Decision | EndInfo> {
     if (this.finished) {
       return this.finished;
     }
@@ -384,7 +410,12 @@ export class EndlessEnv {
       throw new Error(`illegal action index ${index} (legal 0..${p.apply.length - 1})`);
     }
     this.pending = null;
-    this.applyChoice(p, index);
+    this.stepText = extra.text != null ? String(extra.text) : undefined;
+    try {
+      this.applyChoice(p, index);
+    } finally {
+      this.stepText = undefined;
+    }
     return this.advance();
   }
 
@@ -699,6 +730,7 @@ export class EndlessEnv {
     const party = scene.getPlayerParty();
     const bc = battle.getBattlerCount();
     const allyCmd = fieldIndex > 0 ? battle.turnCommands[fieldIndex - 1] : null;
+    const switchSlots: number[] = [];
     if (!mon.isTrapped([], true)) {
       for (let s = bc; s < party.length; s++) {
         const q = party[s];
@@ -710,9 +742,10 @@ export class EndlessEnv {
         }
         this.add(
           p,
-          { id: `switch:${s}`, label: `Switch to ${q.name}`, data: { slot: s, species: q.species.speciesId } },
+          { id: `switch:${s}`, label: this.has("pass_baton") ? `Send Out ${monName(q)}` : `Switch to ${q.name}`, data: { slot: s, species: q.species.speciesId } },
           () => phase.handleCommand(Command.POKEMON, s, false),
         );
+        switchSlots.push(s);
       }
     }
 
@@ -749,6 +782,18 @@ export class EndlessEnv {
       });
       if (usable === 0 && moveset.length > 0) {
         this.add(p, { id: "tera:struggle", label: "Tera + Struggle" }, () => phase.handleCommand(Command.TERA, 0));
+      }
+    }
+
+    // PASS BATON (appended last): PartyUiHandler SWITCH mode with a SwitchEffectTransferModifier (Baton) on this
+    // field mon adds PASS_BATON under SEND_OUT (preferBatonPass off, the default); it sends Command.POKEMON with baton.
+    if (this.has("pass_baton") && switchSlots.length && scene.findModifier(m => (m as any).is?.("SwitchEffectTransferModifier") && (m as any).pokemonId === mon.id)) {
+      p.decision.context!.baton = true;
+      for (const s of switchSlots) {
+        const q = party[s];
+        this.add(p, { id: `baton:${s}`, label: `Pass Baton to ${monName(q)}`, data: { slot: s, species: q.species.speciesId, baton: true } }, () =>
+          phase.handleCommand(Command.POKEMON, s, true),
+        );
       }
     }
     return p;
@@ -917,10 +962,12 @@ export class EndlessEnv {
           ? "Do what with this Pokémon?"
           : stage === "swap"
             ? "Choose a Pokémon."
-            : stage === "release"
-              ? `Do you really want to release ${mon!.name}?`
+            : stage === "rename"
+              ? "Rename Pokémon"
+              : stage === "release"
+              ? `Do you really want to release ${monName(mon!)}?`
               : `Do you really want to unsplice ${mon!.fusionSpecies?.name ?? "it"} from ${mon!.species.name}? ${mon!.fusionSpecies?.name ?? "It"} will be lost.`;
-    const p = this.base(phase, "party", { sub: "CHECK", prompt, context: { stage, slot: c.slot } });
+    const p = this.base(phase, "party", { sub: "CHECK", prompt, context: { stage, slot: c.slot, ...(stage === "rename" ? { name: monName(mon!) } : {}) } });
     const refresh = () => {
       try {
         h.clearPartySlots?.();
@@ -931,7 +978,7 @@ export class EndlessEnv {
     };
     if (stage === "mon") {
       party.forEach((q, s) => {
-        this.add(p, { id: `check_mon:${s}`, label: q.name, data: { slot: s, ...monInfo(q) } }, () => ((this.chk = { slot: s }), true));
+        this.add(p, { id: `check_mon:${s}`, label: this.has("rename") ? monName(q) : q.name, data: { slot: s, ...monInfo(q) } }, () => ((this.chk = { slot: s }), true));
       });
       this.add(p, { id: "cancel", label: "Done" }, () => {
         this.chk = {};
@@ -976,12 +1023,34 @@ export class EndlessEnv {
         });
       });
       back();
+      // Rename (appended after Back so older check_team runs keep their indexes; the UI shows it in live order).
+      if (this.has("rename")) {
+        this.add(p, { id: "check_rename", label: "Rename" }, () => ((this.chk = { slot: s, stage: "rename" }), true));
+      }
+      return p;
+    }
+    if (stage === "rename") {
+      // RenameFormUiHandler: input prefilled with the shown name, max 20 chars, trimmed, stored base64(UTF-8);
+      // an empty name clears the nickname. Rename and Cancel both return to the team list.
+      this.add(p, { id: "check_rename_ok", label: "Rename", data: { name: monName(q), maxLength: 20 } }, () => {
+        const text = (this.stepText ?? monName(q)).slice(0, 20).trim();
+        q.nickname = btoa(unescape(encodeURIComponent(text)));
+        try {
+          q.updateInfo();
+        } catch {
+          /* UI only */
+        }
+        refresh();
+        this.chk = {};
+        return true;
+      });
+      this.add(p, { id: "check_rename_cancel", label: "Cancel" }, () => ((this.chk = {}), true));
       return p;
     }
     if (stage === "swap") {
       party.forEach((t, k) => {
         if (k !== s && this.swappable(k)) {
-          this.add(p, { id: `check_swap:${k}`, label: `Swap with ${t.name}`, data: { slot: k } }, () => {
+          this.add(p, { id: `check_swap:${k}`, label: `Swap with ${monName(t)}`, data: { slot: k } }, () => {
             if (typeof h.swapPartyMembers === "function") {
               h.swapPartyMembers(s, k);
             } else {
@@ -1269,7 +1338,8 @@ export class EndlessEnv {
         for (let s = bc; s < party.length; s++) {
           const q = party[s];
           if (ok(q) && !q.isFainted() && q.isAllowedInBattle()) {
-            this.add(p, { id: `slot:${s}`, label: `Send out ${q.name}`, data: { slot: s, species: q.species.speciesId } }, call(s, baton ? PartyOption.PASS_BATON : PartyOption.SEND_OUT));
+            const label = !this.has("pass_baton") ? `Send out ${q.name}` : baton ? `Pass Baton to ${monName(q)}` : `Send Out ${monName(q)}`;
+            this.add(p, { id: `slot:${s}`, label, data: { slot: s, species: q.species.speciesId, ...(baton && this.has("pass_baton") ? { baton: true } : {}) } }, call(s, baton ? PartyOption.PASS_BATON : PartyOption.SEND_OUT));
           }
         }
         if (mode === PartyUiMode.POST_BATTLE_SWITCH || p.apply.length === 0) {

@@ -45,6 +45,7 @@ export interface MonObs {
   tera: boolean; // terastallized now
   fused: boolean; // spliced (DNA Splicers); Check Team can unsplice
   evoPaused: boolean; // evolutions paused (Check Team toggle)
+  nickname?: string; // Rename (Check Team): set only when the mon has a nickname
 }
 export interface EnemyObs {
   fieldIndex: number;
@@ -149,6 +150,7 @@ export function observe(scene: BattleScene): Observation {
     tera: !!p.isTerastallized,
     fused: safe(() => p.isFusion(), false),
     evoPaused: !!(p as any).pauseEvolutions,
+    ...(p.nickname ? { nickname: safe(() => p.getNameToRender({ useIllusion: false }), p.name) } : {}),
   }));
   const enemies = (battle ? scene.getEnemyField() : []).map((p, fieldIndex) => ({
     fieldIndex,
