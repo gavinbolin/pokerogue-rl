@@ -702,7 +702,7 @@ export class EndlessEnv {
     if (!mon) {
       return null;
     }
-    const p = this.base(phase, "command", { context: { fieldIndex, mon: mon.name, slot: fieldIndex } });
+    const p = this.base(phase, "command", { context: { fieldIndex, mon: monName(mon), slot: fieldIndex } });
 
     // FIGHT
     const moveset = mon.getMoveset();
