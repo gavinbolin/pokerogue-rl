@@ -12,7 +12,7 @@
  *   ping                                   -> session, game pin, current run id
  *   starters                               -> [{id, name, cost}] every starter, for team building
  *   preview {seed}                         -> the seeded random team that seed would draw
- *   reset {seed?, team?, policy?, log?, obs?, maxWaves?, out?}
+ *   reset {seed?, team?, policy?, log?, obs?, maxWaves?, out?, features?}
  *                                          -> start a run; returns the first decision (or end)
  *   step {index, expect?, text?}           -> apply legal action #index (expect = its id, checked; text = Rename's nickname)
  *   state                                  -> the current decision / end again (no side effects)
@@ -295,6 +295,18 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
       const team = req.team == null || (Array.isArray(req.team) && req.team.length === 0) ? null : validateTeam(req.team);
       const policy = String(req.policy ?? "agent");
       const doLog = req.log ?? policy === "human";
+      // features: live-UI feature subset for this run (default all; rl training leaves out check_team / rename)
+      let features: string[] | undefined;
+      if (req.features != null) {
+        if (!Array.isArray(req.features)) {
+          fail("features must be a list");
+        }
+        features = (req.features as unknown[]).map(String);
+        const unknown = features.filter(f => !(ALL_FEATURES as readonly string[]).includes(f));
+        if (unknown.length) {
+          fail(`unknown features: ${unknown.join(", ")} (known: ${ALL_FEATURES.join(", ")})`);
+        }
+      }
       const opts: RunOptions = {
         seed,
         team,
@@ -304,6 +316,7 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
         battleStyle: req.style === "switch" ? "switch" : "set",
         turnLimit: Number(req.turnLimit ?? 300),
         visual: req.visual ?? policy === "human",
+        features,
       };
       const dir = doLog ? runDir(policy, req.out) : null;
       const runId = doLog ? `${policy}-${stamp()}-seed${seed}` : null;
@@ -333,7 +346,7 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
       if (!isDecision(r.current)) {
         r.finish(r.current);
       }
-      return r.view();
+      return r.view({ features: r.env.features });
     }
 
     case "step": {
