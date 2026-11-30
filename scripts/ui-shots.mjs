@@ -2,6 +2,7 @@
  * Screenshots of the play UI with a throwaway headless Edge/Chrome (own temp profile, own debug port),
  * driving it with keystrokes like a player would. Needs a running server (`npm run play`).
  *   node scripts/ui-shots.mjs [--url http://127.0.0.1:8765/] [--out runs/ui-shots] [--port 9339] [--seed 2024]
+ * Sections 1-8 (pass 1-4 screens) reset with style "set" so their shots stay as before; section 9 uses the live default (switch).
  * Drives the API to set up states (reset, steps), reloads the page, and presses keys for menus.
  * Leaves no browser running and deletes its temp profile.
  */
@@ -111,7 +112,7 @@ try {
   const pickCmd = d => (d.kind === "command" ? Math.max(0, d.actions.findIndex(a => a.id.startsWith("move:"))) : d.kind === "reward" ? d.actions.findIndex(a => a.id === "skip") : d.kind === "catch_full" ? d.actions.length - 1 : 0);
 
   // 1. battle + fight menu
-  let r = await api("reset", { seed: v.seed, policy: "human", out: "runs/ui-shots/log" });
+  let r = await api("reset", { seed: v.seed, policy: "human", style: "set", out: "runs/ui-shots/log" });
   r = await stepUntil(r, d => d.kind === "command" && d.wave >= 2, pickCmd);
   await load();
   await shot("1-battle-command");
@@ -178,7 +179,7 @@ try {
     r = await api("state");
   };
   for (let run = 0; run < 25 && todo.size; run++) {
-    r = await api("reset", { seed: `${v.seed}-f${run}`, policy: "human", out: "runs/ui-shots/log" });
+    r = await api("reset", { seed: `${v.seed}-f${run}`, policy: "human", style: "set", out: "runs/ui-shots/log" });
     for (let n = 0; n < 2500 && r.decision && todo.size; n++) {
       const d = r.decision;
       if (todo.has("learn") && d.kind === "learn_move" && !d.sub && find("keep") >= 0) {
@@ -233,7 +234,7 @@ try {
 
   // 6. Tera, Lock Rarities and Discard. Tera Orb / Lock Capsule are rare drops, so this uses an
   // unlogged run (log: false) and the debug_give test helper, which the server refuses on logged runs.
-  r = await api("reset", { seed: `${v.seed}-p2`, policy: "human", log: false });
+  r = await api("reset", { seed: `${v.seed}-p2`, policy: "human", style: "set", log: false });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   r = await api("debug_give", {
     items: [
@@ -300,7 +301,7 @@ try {
   // 7. Check Team from the reward screen: Mega stone toggle, pause evolution, unsplice, swap, release confirm.
   // Unlogged run with a fixed team (Sableye, Bulbasaur, Charmander, Squirtle) and debug_give (Sablenite on
   // Sableye, Squirtle spliced into Charmander). As live, the item starts active: Sableye goes Mega after that reward.
-  r = await api("reset", { seed: `${v.seed}-p3`, policy: "human", log: false, team: [302, 1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p3`, policy: "human", style: "set", log: false, team: [302, 1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "reward", pickCmd);
   if (r.decision) {
     r = await api("debug_give", { items: [{ name: "FORM_CHANGE_ITEM", slot: 0, type: "SABLENITE" }, { name: "FUSE", slot: 2, into: 3 }] });
@@ -350,7 +351,7 @@ try {
 
   // 8. Rename (Check Team) and the party switch options (Send Out / Pass Baton). Unlogged fixed-team run
   // (Bulbasaur, Charmander, Squirtle). The nickname is typed into the Play UI's input like the live modal.
-  r = await api("reset", { seed: `${v.seed}-p4`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p4`, policy: "human", style: "set", log: false, team: [1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   if (r.decision) {
     await load();
@@ -403,6 +404,78 @@ try {
     await shot("14-renamed-in-battle");
   } else {
     console.log("(rename: check team not offered)");
+  }
+  if (r.decision) {
+    await api("abandon");
+  }
+
+  // 9. Pass 5: Rename from the battle switch screen, Able / Not able on the transfer targets, TM labels, and the
+  // live SWITCH battle style prompt. Unlogged fixed-team runs.
+  r = await api("reset", { seed: `${v.seed}-p5`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await stepUntil(r, d => d.kind === "command", pickCmd);
+  if (r.decision) {
+    await load();
+    await key("ArrowDown"); // Pokémon
+    await key("z");
+    await key("z"); // first enabled slot (the mon on the field now has Rename) -> option menu
+    await shot("15-switch-menu-rename"); // Rename (on the field mon) / Send Out ... as live
+    await key("x");
+    await key("x");
+    r = await api("step", { index: find("rename:1") });
+    await load();
+    await shot("15-switch-rename-box");
+    r = await api("step", { index: find("rename_ok"), text: "Zap" });
+    await load();
+    await key("ArrowDown");
+    await key("z");
+    await shot("15-switch-renamed"); // party shows Zap
+    await key("x");
+    await key("x");
+  }
+  r = await stepUntil(r, d => d.kind === "reward", pickCmd);
+  if (r.decision) {
+    r = await api("debug_give", { items: [{ name: "LEFTOVERS", slot: 0 }, { name: "SHELL_BELL", slot: 0 }, { name: "LEFTOVERS", slot: 2, count: 99 }] });
+    r = await api("step", { index: find("transfer") });
+    r = await api("step", { index: find("xfer_from:0") });
+    r = await api("step", { index: find("xfer_item:0") });
+    await load();
+    await shot("15-transfer-able"); // giver blank, Able, Not able
+    r = await api("step", { index: find("back") });
+    r = await api("step", { index: find("xfer_item:all") });
+    await load();
+    await shot("15-transfer-able-all"); // Able (2) / Able (1)
+    for (let n = 0; n < 6 && r.decision?.kind === "party"; n++) {
+      const i = find("back") >= 0 ? find("back") : find("cancel");
+      if (i < 0) break;
+      r = await api("step", { index: i });
+    }
+  }
+  r = await stepUntil(r, d => d.kind === "option" && /Switch/.test(d.phase), pickCmd, 300);
+  if (r.decision?.kind === "option") {
+    await load();
+    await shot("15-switch-style-prompt"); console.log(`switch prompt: ${r.decision.prompt}`); // "Will you switch Pokémon?" (live default battle style)
+  } else {
+    console.log("(switch-style prompt not reached)");
+  }
+  if (r.decision) {
+    await api("abandon");
+  }
+  // a TM target screen (Learned / Able / Not able) from random-ish play, best effort
+  for (let run = 0; run < 20; run++) {
+    r = await api("reset", { seed: `${v.seed}-p5tm${run}`, policy: "human", log: false });
+    for (let n = 0; n < 1500 && r.decision; n++) {
+      const d = r.decision;
+      if (d.kind === "party" && d.sub === "TM_MODIFIER") {
+        break;
+      }
+      const rw = d.kind === "reward" ? d.actions.findIndex(a => a.id.startsWith("reward:") && /TM/.test(a.label)) : -1;
+      r = await api("step", { index: rw >= 0 ? rw : d.kind === "party" && d.actions.some(a => a.id === "cancel") && !/SWITCH/.test(d.sub ?? "") ? find("cancel") : pickCmd(d) });
+    }
+    if (r.decision?.sub === "TM_MODIFIER") {
+      await load();
+      await shot("15-tm-able");
+      break;
+    }
   }
   if (r.decision) {
     await api("abandon");
