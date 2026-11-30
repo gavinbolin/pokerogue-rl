@@ -84,14 +84,41 @@ node scripts/stats.mjs runs/stress
 Options: `--seed N --runs K` or `--seeds a,b,c`, `--policy random|catch|catch_late`, `--max-waves N` (default: until wipe),
 `--parallel P` (processes), `--out DIR` (default `runs/<policy>_<timestamp>`), `--no-obs`
 (log only the chosen action), `--team id,id,...` (fixed starters), `--turn-limit 300`,
-`--style set|switch`, `--stall-ms 30000`, `--verbose` (show game console).
+`--style switch|set` (default `switch`, the live default; see "Settings profile"), `--stall-ms 30000`, `--verbose` (show game console).
 
 Each run uses a seeded random team under the 15-point cap and a seeded game, and it plays until
 the party wipes or `--max-waves` is reached. Runs are deterministic: the same seed and the same
 actions give the same game.
 
 There is no idle sleep anywhere. The loop pumps the game's mocked clock directly and only yields
-the event loop (`setImmediate`). Animations, fades, the IV scanner, and level-up move confirmation are off.
+the event loop (`setImmediate`). Animations and fades are off (cosmetic); the IV scanner prompt and level-up move
+confirmation are on, as in the live game's defaults (see "Settings profile").
+
+### Settings profile (`SETTINGS_PROFILE` in `sim/env.ts`, id `live-defaults-v1`)
+
+Every run uses one fixed settings profile, recorded in the `start` record as `settingsProfile` (with `battleStyle`).
+Each setting that changes which prompts or choices appear is pinned to the live game's default from
+`default-settings.ts` at the pin, and re-checked at every reset:
+
+| Setting | Value | Effect in the sim |
+|---|---|---|
+| `battleStyle` | **SWITCH** (live default); `style: "set"` / `--style set` on request | after a foe faints, "Will you switch Pokémon?" then the post-battle switch screen |
+| `levelMoveConfirmation` | true | the "Stop trying to teach X?" confirm (`learn_move` / `stop_teaching`) |
+| `hideIvScanner` | false | the IV Scanner's yes / no prompt (`option/ScanIvsPhase`) |
+| `preferBatonPass` | false | Send Out is listed above Pass Baton |
+| `enableRetries` | false | no retry-the-battle offer after a wipe |
+| `eggSkipPreference` | ASK | egg-hatch skip is asked |
+| `skipSeenDialogues`, `battleCursorMemory`, `manualMessageClear` | false | defaults (text / cursor only) |
+
+Documented exceptions (no effect on which decisions appear, so they stay at the game test framework's values):
+game speed 5, move animations off, level-up stat window off, EXP / HP bar animation and party EXP notification
+skipped, tutorials off (they only show on a new live account), player gender male, audio muted, and dialogue text
+always skipped (`shouldSkipDialogue` mocked). The sim-only release guard (see Check Team) is the one deliberate
+gameplay deviation.
+
+Before this profile (logs up to 2026-11-27) the server and `run.mjs` defaulted to `set`; those runs recorded
+`battleStyle: "set"` (or no field, which replays as `set`), so they replay unchanged. All other profile values
+already equalled what every earlier run used.
 
 ## Decision API
 
@@ -111,8 +138,8 @@ legal action is applied automatically and counted as `forced`. If the game ever 
 | `command` | battle turn per active mon | `move:i` (usable moves only), `switch:slot`, `ball:type` (wild, one foe, not in End), `run` (wild, not trapped), `struggle`; with a Tera Orb, while this arena's Tera is unused: `tera:i` / `tera:struggle` (Terastallize + that move; `context.teraType`); when this mon holds a Baton: `baton:slot` (the switch screen's Pass Baton, under Send Out = `switch:slot`; `context.baton`) |
 | `target` | move needs a target in doubles | `target:BattlerIndex` |
 | `reward` | post-wave reward screen | `reward:i`, `shop:i` (affordable), `reroll` (affordable), `skip`, `transfer` (the "Manage Items" button, when some member holds a transferable item), `lock_rarities` (with a Lock Capsule: toggles Lock / Unlock Rarities, re-prices `reroll`, stays on the screen; `context.lockRarities`), `check_team` (the "Check Team" button, always shown) |
-| `party` (`sub` = PartyUiMode) | faint switch, item/TM/evo target, move PP target, … | `slot:s`, `slot:s/move:m`, `cancel`; on a switch-in screen after the Baton Pass move the label is "Pass Baton to X" (`data.baton`), else "Send Out X" |
-| `party` / `MODIFIER_TRANSFER` | after `transfer`, one pick per decision; `context.stage` = `from` → `item` → `qty` (stacks only) → `to` | `xfer_from:s` / `cancel` (Done, back to the rewards) / `xfer_mode` (Switch to Discard); `xfer_item:i`, `xfer_item:all`; `xfer_qty:n`; `xfer_to:t`; `back` undoes the last pick |
+| `party` (`sub` = PartyUiMode) | faint switch, item/TM/evo target, move PP target, … | `slot:s`, `slot:s/move:m`, `cancel`; on a switch-in screen after the Baton Pass move the label is "Pass Baton to X" (`data.baton`), else "Send Out X"; TM / evolution / form item screens carry `context.slotText` (Learned / Able / Not able, shown instead of HP as live); `rename:s` (rename_party) |
+| `party` / `MODIFIER_TRANSFER` | after `transfer`, one pick per decision; `context.stage` = `from` → `item` → `qty` (stacks only) → `to` | `xfer_from:s` / `cancel` (Done, back to the rewards) / `xfer_mode` (Switch to Discard); `xfer_item:i`, `xfer_item:all`; `xfer_qty:n`; `xfer_to:t` (`context.slotText`: the live Able / Not able / "Able (n)" label per slot, blank on the giver); `back` undoes the last pick |
 | `party` / `CHECK` | after `check_team`, one pick per decision; `context.stage` = `mon` → `options` → `swap` / `release` / `unsplice` / `rename` | `check_mon:s` / `cancel` (Done, back to the rewards); options in the game's order: `check_swap` (Swap; 2+ mons, not trapped), `check_evo` (Pause / Unpause Evolution; species that evolve), `check_unsplice` (fused), `check_release` (benched or not battle-allowed), `check_form:i` (Activate / Deactivate a form-change item: Mega stone, G-Max, …), `back` (Cancel), then `check_rename` (Rename; listed last so older logs keep their indexes, shown in live order after Swap); `check_swap:t`; `check_release_yes` / `_no`, `check_unsplice_yes` / `_no`; `check_rename_ok` (Rename, with the nickname in `step`'s `text`; `context.name` is the prefill) / `check_rename_cancel` |
 | `party` / `DISCARD` | Manage Items toggled to Discard; `context.stage` = `from` → `item` → `qty` (stacks only) → `confirm` ("Are you sure you want to discard these items?") | `discard_from:s` / `cancel` (Done) / `xfer_mode` (Switch to Transfer); `discard_item:i`, `discard_item:all`; `discard_qty:n`; `discard_yes` / `discard_no` (back to the mon list); `back` |
 | `learn_move` | level-up / TM with 4 moves known: "Should a move be forgotten?" | `forget:i` (Yes + that move), `keep` (No / back out of the move list) |
@@ -179,7 +206,10 @@ uses it to reach the Tera / Lock / Discard screens, since Tera Orbs and Lock Cap
 
 **Live-UI features and old logs.** Actions added after the first runs were logged are grouped as features
 (`ALL_FEATURES` in `sim/env.ts`): `learn_confirm` (the stop-teaching confirm as its own decision),
-`item_transfer`, `tera`, `lock_rarities`, `item_discard`, `real_capture`, `check_team`, `rename` and `pass_baton`. Each feature only appends actions at the end of a
+`item_transfer`, `tera`, `lock_rarities`, `item_discard`, `real_capture`, `check_team`, `rename`, `pass_baton` and
+`rename_party` (Rename on the battle switch, faint / post-battle switch and item-target party screens: `rename:s`
+appended last, then a `party` decision with `context.stage` `rename` and `rename_ok` (step `text`) / `rename_cancel`,
+back to the same screen; off in training like `rename`). Each feature only appends actions at the end of a
 list, so a log keeps its indexes under the features it recorded. New runs use all of them and list them in the `start` record (`features`). A run whose
 `start` has no `features` is replayed without them, so its old decision sequence is reproduced exactly; when
 such a run is resumed, the server switches it to all features at that point and writes them into the `resume`
@@ -319,7 +349,8 @@ then plays throwaway runs until it can show the learn-move flow (`8-*`) and Mana
 and on an unlogged run with `debug_give` the Tera button and Tera fight menu (`10-*`), Lock / Unlock Rarities
 (`11-*`) and the Discard stages (`12-*`), and with a fixed team the Check Team screens (`13-*`: Mega stone toggle,
 pause evolution, unsplice, swap, release confirm) and Rename plus the switch options (`14-*`: Send Out, Send Out /
-Pass Baton with a Baton, Pass Baton after the move, the Rename input, the renamed team and battle), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
+Pass Baton with a Baton, Pass Baton after the move, the Rename input, the renamed team and battle), pass 5 (`15-*`: Rename from the battle switch menu, transfer Able / Not able, the
+SWITCH-style "Will you switch?" prompt, a TM target screen when one comes up), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
 
 ## Server API (for scripts and the future Python Gym env)
 
@@ -479,7 +510,7 @@ Stop-Train.bat                                         # ask every running train
 ```
 
 - **Features in training:** training and eval envs (`rl.env.PokeRogueEnv`, so `rl.ppo`, `rl.evaluate`, `rl.bc`
-  eval, `rl.action_stats`, `rl.throughput`) ask the server for every live-UI feature except `check_team` and `rename`
+  eval, `rl.action_stats`, `rl.throughput`) ask the server for every live-UI feature except `check_team`, `rename` and `rename_party`
   (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and release mons, and bots can't type
   a name. `pass_baton` stays on (a real battle choice). `train.log` prints the resolved list (`[sim] features: ...`);
   `--exclude-features none` turns everything on, or give another comma list. Play.bat / human recording keeps all
@@ -529,17 +560,18 @@ Stop-Train.bat                                         # ask every running train
 The goal is that a policy trained here can later drive the real browser game through an adapter. The action set
 should therefore become exactly the live UI's. Gaps on `v1.12.2.8`, with rough effort to add each to the env, the
 log format and the play UI (not implemented yet; Tera, Lock Rarities, item Discard, Check Team, Rename in Check
-Team and the Send Out / Pass Baton options are done):
+Team and the Send Out / Pass Baton options, Rename on the switch and item-target screens, Able / Not able labels and
+the fixed live-default settings profile are done):
 
 | Gap | What the live game has | Effort |
 |---|---|---|
-| Able / Not able labels | Transfer target list shows every member with Able / Not able; the env only offers the able ones | UI only |
 | Summary / Pokédex | Informational screens from battle and Check Team | ~0.5 day UI only; no game effect, so no actions |
-| Rename elsewhere | Rename is also in the battle switch / item-target party menus | small; same `text` mechanism, cosmetic only |
+| Pause Evolution elsewhere | Pause / Unpause Evolution is also in the switch / item-target menus (addCommonOptions) | small; real effect |
+| Rename on other screens | Revival Blessing, DNA Splicers, catch-full release menus also have Rename | small, cosmetic |
 | Starter select | Real starter screen with the account's unlocks: ability, nature, form, gender, shiny/variant, passive, egg moves, candy cost reductions | ~1–2 days to model starter config; the live account decides what is legal |
-| Settings parity | Battle style, EXP display, skip-seen-dialogue etc. affect which prompts appear | ~0.5 day (match a fixed settings profile) |
 | Browser adapter itself | Read on-screen state and press keys with animation timing | separate project, ~3–5 days |
 
 Everything already exposed (moves, switches, balls, run, targets, rewards, shop, reroll, skip, party targets,
 learn/forget and stop-teaching, held-item transfer and discard, Tera, Lock Rarities, Check Team (swap,
-evolution pause, unsplice, release, form items, Rename), Send Out / Pass Baton, release, biome / yes-no options) maps to live UI input.
+evolution pause, unsplice, release, form items, Rename), Send Out / Pass Baton, Rename on the switch / item-target
+screens, release, biome / yes-no options) maps to live UI input.
