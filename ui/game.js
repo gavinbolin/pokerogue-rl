@@ -577,12 +577,12 @@ class CommandScreen extends Screen {
     this.cols = 2;
     const has = pre => d.actions.some(a => a.id === pre || a.id.startsWith(`${pre}:`));
     const run = findAction(d, "run");
-    const known = /^(move|struggle|ball|switch|baton|run|tera)(:|$)/;
+    const known = /^(move|struggle|ball|switch|baton|rename|run|tera)(:|$)/;
     const other = d.actions.map((a, i) => ({ a, i })).filter(x => !known.test(x.a.id));
     this.items = [
       { label: "Fight", enabled: has("move") || has("struggle"), act: () => (has("move") ? push(new FightScreen(d)) : choose(findAction(d, "struggle"))) },
       { label: "Ball", enabled: has("ball"), act: () => push(new BallScreen(d)) },
-      { label: "Pokémon", enabled: has("switch"), act: () => push(new PartyScreen(d, { filter: a => a.id.startsWith("switch:") || a.id.startsWith("baton:"), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
+      { label: "Pokémon", enabled: has("switch") || has("rename"), act: () => push(new PartyScreen(d, { filter: a => /^(switch|baton|rename):/.test(a.id), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
       { label: "Run", enabled: run >= 0, act: () => choose(run) },
     ];
     if (other.length) {
@@ -849,21 +849,23 @@ class PartyScreen extends Screen {
       const frac = p.maxHp ? p.hp / p.maxHp : 0;
       const hpFrame = frac > 0.5 ? 0 : frac > 0.25 ? -3 : -6;
       const vis = resp?.visual?.party?.[s] ?? shown?.visual?.party?.[s];
+      // Able / Not able / Learned in place of the HP bar (transfer target, TM / evolution / form item screens), as live
+      const slotText = Array.isArray(this.d.context?.slotText) ? this.d.context.slotText[s] ?? "" : null;
       const held = (vis?.items ?? []).slice(0, 4).map((h, k) => `<img class="px" src="${A(`items/${h.icon}.png`)}" style="left:${main ? 92 - k * 9 : 120 - k * 9}px;top:${main ? 2 : 2}px;width:12px;height:12px" onerror="this.remove()" title="${esc(h.name)}">`).join("");
       if (main) {
         html.push(`<div class="pslot-main item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
           <div id="picon-${s}" style="left:2px;top:4px"></div>
           <div class="txt" style="left:34px;top:8px">${esc(p.nickname ?? p.name)}</div>
           <div class="txt smalltxt" style="left:34px;top:21px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
-          <div class="php" style="left:6px;top:33px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
-          <div class="txt smalltxt" style="right:8px;top:41px">${p.hp}/${p.maxHp}</div>${held}</div>`);
+          ${slotText != null ? `<div class="txt slottext" style="left:34px;top:34px">${esc(slotText)}</div>` : `<div class="php" style="left:6px;top:33px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
+          <div class="txt smalltxt" style="right:8px;top:41px">${p.hp}/${p.maxHp}</div>`}${held}</div>`);
       } else {
         html.push(`<div class="pslot item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
           <div id="picon-${s}" style="left:4px;top:-4px"></div>
           <div class="txt" style="left:44px;top:1px">${esc(p.nickname ?? p.name)}</div>
           <div class="txt smalltxt" style="left:44px;top:14px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
-          <div class="php" style="left:68px;top:15px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
-          <div class="txt smalltxt" style="right:14px;top:4px">${p.hp}/${p.maxHp}</div>${held}</div>`);
+          ${slotText != null ? `<div class="txt slottext" style="left:90px;top:12px">${esc(slotText)}</div>` : `<div class="php" style="left:68px;top:15px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
+          <div class="txt smalltxt" style="right:14px;top:4px">${p.hp}/${p.maxHp}</div>`}${held}</div>`);
       }
       if (vis?.icon) {
         icons.push([s, vis.icon]);
@@ -954,11 +956,17 @@ class ListScreen extends Screen {
 
 /** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
 function switchOption(a) {
+  if (a.id.startsWith("rename:")) {
+    return "Rename";
+  }
   if (a.id.startsWith("baton:") || a.data?.baton) {
     return "Pass Baton";
   }
   return /^(Send out|Send Out|Switch to) /.test(a.label) ? "Send Out" : a.label;
 }
+
+/** Option menu labels on item-target party screens: Apply / Teach (TM), and Rename (rename_party). */
+const itemOption = d => a => (a.id.startsWith("rename:") ? "Rename" : d.sub === "TM_MODIFIER" ? "Teach" : d.sub === "REVIVAL_BLESSING" ? "Revive" : "Apply");
 
 /** A list of hand-made entries [{label, act}] (not 1:1 with actions); `back` runs on X / Esc. */
 function menuScreen(d, title, entries, back = null, header = "") {
@@ -1081,8 +1089,8 @@ class RenameScreen extends Screen {
     super();
     this.d = d;
     this.value = d.context?.name ?? "";
-    this.ok = findAction(d, "check_rename_ok");
-    this.no = findAction(d, "check_rename_cancel");
+    this.ok = findAction(d, a => a.id === "check_rename_ok" || a.id === "rename_ok");
+    this.no = findAction(d, a => a.id === "check_rename_cancel" || a.id === "rename_cancel");
     this.items = [
       { label: "Rename", act: () => choose(this.ok, { text: this.value }) },
       { label: "Cancel", act: () => choose(this.no) },
@@ -1302,8 +1310,14 @@ function rootScreen(d) {
       if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
         return transferScreen(d);
       }
+      if (d.context?.stage === "rename") {
+        return new RenameScreen(d); // rename box over a battle switch / item-target screen (rename_party)
+      }
       if (d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH") {
         return new PartyScreen(d, { cancelId: "cancel", menu: switchOption });
+      }
+      if (d.actions.some(a => a.id.startsWith("rename:"))) {
+        return new PartyScreen(d, { cancelId: "cancel", menu: itemOption(d) });
       }
       return new PartyScreen(d, { cancelId: "cancel" });
     case "catch_full":
