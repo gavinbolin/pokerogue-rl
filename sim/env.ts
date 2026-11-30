@@ -27,6 +27,7 @@
  */
 import type { BattleScene } from "#app/battle-scene";
 import { getGameMode } from "#app/game-mode";
+import { getPokemonNameWithAffix } from "#app/messages";
 import { globalScene } from "#app/global-scene";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { BattleScene as BattleSceneClass } from "#app/battle-scene";
@@ -60,6 +61,8 @@ import {
 import { LearnMovePhase } from "#phases/learn-move-phase";
 import { SelectStarterPhase } from "#phases/select-starter-phase";
 import { GameManager } from "#test/framework/game-manager";
+import { settings as gameSettings } from "#app/global-settings-manager";
+import { EggSkipPreference } from "#enums/egg-skip-preference";
 import { PromptHandler } from "#test/helpers/prompt-handler";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import { BattleInfo } from "#ui/battle-info";
@@ -72,6 +75,7 @@ import { vi } from "vitest";
 import { enumName, type Observation, observe } from "./obs.ts";
 import { seeded } from "./rng.ts";
 import { drawTeam, fixedTeam, type Team } from "./team.ts";
+import i18next from "i18next";
 
 export type DecisionKind = "command" | "target" | "reward" | "party" | "learn_move" | "forget_move" | "catch_full" | "biome" | "option";
 
@@ -108,6 +112,17 @@ export interface EndInfo {
   playSeconds: number;
 }
 
+/** RenameFormUiHandler submit: cut to the input's 20 chars, trim, store base64(UTF-8) (empty clears the nickname). */
+function setNickname(q: PlayerPokemon, raw: string): void {
+  const text = raw.slice(0, 20).trim();
+  q.nickname = btoa(unescape(encodeURIComponent(text)));
+  try {
+    q.updateInfo();
+  } catch {
+    /* UI only */
+  }
+}
+
 /** The name the party screen shows: the nickname if one is set (as Pokemon.getNameToRender without illusion). */
 function monName(q: PlayerPokemon): string {
   try {
@@ -116,6 +131,39 @@ function monName(q: PlayerPokemon): string {
     return q.name;
   }
 }
+
+/**
+ * Fixed settings profile (README "Settings profile"). Every setting that changes which prompts / choices appear
+ * is pinned to the live game's default (default-settings.ts at the pin); battleStyle comes from the run (default
+ * SWITCH = live default; runs record it in start.battleStyle). These equal what every earlier run already used, so
+ * replays are unchanged; pinning them guards against drift. Timing / cosmetic settings stay at the test
+ * framework's values (documented exceptions, no effect on decisions).
+ */
+export const SETTINGS_PROFILE = {
+  id: "live-defaults-v1",
+  general: {
+    levelMoveConfirmation: true,
+    preferBatonPass: false,
+    hideIvScanner: false,
+    enableRetries: false,
+    eggSkipPreference: EggSkipPreference.ASK,
+    skipSeenDialogues: false,
+    battleCursorMemory: false,
+    manualMessageClear: false,
+  },
+} as const;
+
+function applySettingsProfile(): void {
+  for (const [k, v] of Object.entries(SETTINGS_PROFILE.general)) {
+    (gameSettings as any).update("general", k, v);
+    if ((gameSettings as any).general?.[k] !== v) {
+      throw new Error(`settings profile: general.${k} did not take (${(gameSettings as any).general?.[k]} != ${v})`);
+    }
+  }
+}
+
+/** Item-target party modes whose live option menu has Rename (addCommonOptions). */
+const RENAME_MODES = new Set<PartyUiMode>([PartyUiMode.MODIFIER, PartyUiMode.EVOLUTION_ITEM_MODIFIER, PartyUiMode.FORM_CHANGE_ITEM_MODIFIER, PartyUiMode.TM_MODIFIER]);
 
 export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndInfo).done;
 
@@ -140,8 +188,12 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   step's `text` (logged with the decision); without it the prefilled current name is kept.
  *   pass_baton    - party switch screen options as live: a command-menu switch from a mon holding a Baton
  *                   adds "Pass Baton" (`baton:s`) under "Send Out" (`switch:s`); labels say Send Out / Pass Baton
+ *   rename_party  - Rename on the other party screens that have it live (addCommonOptions): the battle switch
+ *                   screen (command menu Pokémon), faint / post-battle switch, and the item-target screens
+ *                   (MODIFIER, EVOLUTION_ITEM_MODIFIER, FORM_CHANGE_ITEM_MODIFIER, TM_MODIFIER): `rename:s` appended
+ *                   last, then a rename stage (`rename_ok` with step `text` / `rename_cancel`) back to that screen
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -193,6 +245,8 @@ export class EndlessEnv {
   private pendingForget: number | null = null;
   /** Held-item transfer in progress (party screen in MODIFIER_TRANSFER mode): what's picked so far. */
   private xfer: { from?: number; item?: number | "all"; qty?: number; confirm?: boolean } = {};
+  /** an open Rename box from a party screen (rename_party): the phase it belongs to, the mon, the screen's mode */
+  private ren: { phase: any; slot: number; sub: string } | null = null;
   /** Check Team screen state (party CHECK mode): picked mon and which menu / confirm is open. */
   private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" | "rename" } = {};
   /** free text that came with the current step (Rename's nickname), or undefined */
@@ -341,6 +395,7 @@ export class EndlessEnv {
     BattleSceneClass.prototype.randBattleSeedInt = this.realRand;
     this.reseed(seed);
     this.game.settings.battleStyle(this.opts.battleStyle === "switch" ? BattleStyle.SWITCH : BattleStyle.SET);
+    applySettingsProfile();
     const scene = (this.scene = this.game.scene);
     vi.spyOn(scene.ui, "shouldSkipDialogue").mockReturnValue(true);
     patchUi(scene, this.messages);
@@ -629,6 +684,12 @@ export class EndlessEnv {
     if (!h) {
       return null;
     }
+    if (this.ren && this.ren.phase !== phase) {
+      this.ren = null; // the screen it was opened from is gone
+    }
+    if (this.ren && this.scene.getPlayerParty()[this.ren.slot]) {
+      return this.renameDecision(phase, mode === UiMode.PARTY ? h : null);
+    }
     if (name === "CommandPhase" && (mode === UiMode.COMMAND || mode === UiMode.FIGHT) && h.active) {
       return this.commandDecision(phase);
     }
@@ -796,6 +857,42 @@ export class EndlessEnv {
         );
       }
     }
+    // RENAME (rename_party, appended last): the Pokémon button's party screen (SWITCH mode) has Rename on every member.
+    if (this.has("rename_party")) {
+      this.renameActions(p, phase, "SWITCH");
+    }
+    return p;
+  }
+
+  /** `rename:s` for every party member (addCommonOptions), opening the rename box over this screen. */
+  private renameActions(p: Pending, phase: any, sub: string): void {
+    this.scene.getPlayerParty().forEach((q, s) => {
+      this.add(p, { id: `rename:${s}`, label: `Rename ${monName(q)}`, data: { slot: s, species: q.species.speciesId } }, () => {
+        this.ren = { phase, slot: s, sub };
+        return true;
+      });
+    });
+  }
+
+  /** The rename box opened from a party screen: Rename (step `text`, default the shown name) / Cancel, both back to it. */
+  private renameDecision(phase: any, h: AnyHandler | null): Pending {
+    const r = this.ren!;
+    const q = this.scene.getPlayerParty()[r.slot];
+    const p = this.base(phase, "party", { sub: r.sub, prompt: "Rename Pokémon", context: { stage: "rename", slot: r.slot, name: monName(q) } });
+    this.add(p, { id: "rename_ok", label: "Rename", data: { name: monName(q), maxLength: 20 } }, () => {
+      setNickname(q, this.stepText ?? monName(q));
+      try {
+        if (h?.partyUiMode != null) {
+          h.clearPartySlots?.();
+          h.populatePartySlots?.();
+        }
+      } catch {
+        /* UI only */
+      }
+      this.ren = null;
+      return true;
+    });
+    this.add(p, { id: "rename_cancel", label: "Cancel" }, () => ((this.ren = null), true));
     return p;
   }
 
@@ -1033,13 +1130,7 @@ export class EndlessEnv {
       // RenameFormUiHandler: input prefilled with the shown name, max 20 chars, trimmed, stored base64(UTF-8);
       // an empty name clears the nickname. Rename and Cancel both return to the team list.
       this.add(p, { id: "check_rename_ok", label: "Rename", data: { name: monName(q), maxLength: 20 } }, () => {
-        const text = (this.stepText ?? monName(q)).slice(0, 20).trim();
-        q.nickname = btoa(unescape(encodeURIComponent(text)));
-        try {
-          q.updateInfo();
-        } catch {
-          /* UI only */
-        }
+        setNickname(q, this.stepText ?? monName(q));
         refresh();
         this.chk = {};
         return true;
@@ -1183,7 +1274,8 @@ export class EndlessEnv {
       back({ from });
       return p;
     }
-    // stage "to"
+    // stage "to": the live slots show Able / Not able (+ count with All) instead of HP; blank on the giver.
+    p.decision.context!.slotText = this.ableTexts(from, x.item!);
     for (const t of this.targetsFor(from, x.item!)) {
       this.add(p, { id: `xfer_to:${t}`, label: `Give to ${party[t].name}`, data: { slot: t, species: party[t].species.speciesId } }, () => {
         const cb = h.selectCallback;
@@ -1205,6 +1297,31 @@ export class EndlessEnv {
     }
     back(x.item !== "all" && x.qty != null && items[x.item as number]?.getStackCount() > 1 ? { from, item: x.item } : { from });
     return p;
+  }
+
+  /** PartyUiHandler transfer labels for every slot (same rules as the live handler's Able / Not able text). */
+  private ableTexts(from: number, item: number | "all"): string[] {
+    const party = this.scene.getPlayerParty();
+    const all = this.heldTransferable(from);
+    const picked = item === "all" ? all : [all[item]].filter(Boolean);
+    return party.map((q, s) => {
+      if (s === from) {
+        return "";
+      }
+      const matching = picked.map(it => this.scene.findModifier(m => m instanceof PokemonHeldItemModifier && m.pokemonId === q.id && m.matchType(it)) as PokemonHeldItemModifier | undefined);
+      if (matching.some(m => m !== undefined)) {
+        let text = "Not able";
+        let able = 0;
+        for (const m of matching) {
+          if (!m || m.getCountUnderMax() > 0) {
+            text = "Able";
+            able++;
+          }
+        }
+        return text + (able && matching.length > 1 ? ` (${able})` : "");
+      }
+      return "Able" + (matching.length > 1 ? ` (${matching.length})` : "");
+    });
   }
 
   /** The party screen's Transfer/Discard button (cursor 7): only while no transfer pick is in progress. */
@@ -1345,6 +1462,10 @@ export class EndlessEnv {
         if (mode === PartyUiMode.POST_BATTLE_SWITCH || p.apply.length === 0) {
           cancel("Keep current");
         }
+        if (this.has("rename_party")) {
+          this.renameActions(p, phase, enumName(PartyUiMode, mode));
+        }
+        this.slotTexts(p, h, mode);
         return p;
       }
       case PartyUiMode.MODIFIER:
@@ -1410,7 +1531,35 @@ export class EndlessEnv {
     if (p.apply.length === 0) {
       cancel();
     }
+    if (this.has("rename_party") && RENAME_MODES.has(mode)) {
+      this.renameActions(p, phase, enumName(PartyUiMode, mode));
+    }
+    this.slotTexts(p, h, mode);
     return p;
+  }
+
+  /**
+   * What the live party slots show instead of HP on item-target screens (UI only, `context.slotText`):
+   * TM_MODIFIER Learned / Able / Not able, EVOLUTION_ITEM / FORM_CHANGE_ITEM_MODIFIER Able / Not able.
+   */
+  private slotTexts(p: Pending, h: AnyHandler, mode: PartyUiMode): void {
+    const party = this.scene.getPlayerParty();
+    let t: string[] | null = null;
+    try {
+      if (mode === PartyUiMode.TM_MODIFIER) {
+        const tm = h.tmMoveId;
+        t = party.map(q => (q.getMoveset().some(m => m?.moveId === tm) ? "Learned" : q.isTmCompatible(tm) ? "Able" : "Not able"));
+      } else if (mode === PartyUiMode.EVOLUTION_ITEM_MODIFIER) {
+        t = party.map(q => (q.isEvolutionItemCompatible(h.modifierItemId) ? "Able" : "Not able"));
+      } else if (mode === PartyUiMode.FORM_CHANGE_ITEM_MODIFIER) {
+        t = party.map(q => (q.isFormChangeItemCompatible(h.modifierItemId) ? "Able" : "Not able"));
+      }
+    } catch {
+      t = null;
+    }
+    if (t) {
+      p.decision.context = { ...(p.decision.context ?? {}), slotText: t };
+    }
   }
 
   private learnDecision(phase: any, h: AnyHandler): Pending {
@@ -1475,7 +1624,7 @@ export class EndlessEnv {
       return p;
     }
     const kind: DecisionKind = name === "SelectBiomePhase" ? "biome" : "option";
-    const p = this.base(phase, kind, { sub: name, prompt: lastText(this.scene) });
+    const p = this.base(phase, kind, { sub: name, prompt: name === "CheckSwitchPhase" ? switchQuestion(this.scene, phase) : lastText(this.scene) });
     opts.forEach((o, i) => {
       if (o.selectable === false || INFO_LABELS.test(String(o.label ?? "").trim())) {
         return;
@@ -1607,6 +1756,13 @@ function cleanText(text: unknown): string {
     .replace(/\$/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** The live "Will you switch Pokémon?" text (CheckSwitchPhase.start); the headless message box never shows it. */
+function switchQuestion(scene: BattleScene, phase: any): string {
+  const mon = scene.getPlayerField()[phase.fieldIndex ?? 0];
+  const t = i18next.t("battle:switchQuestion", { pokemonName: phase.useName && mon ? getPokemonNameWithAffix(mon) : i18next.t("battle:pokemon") });
+  return (t && t !== "battle:switchQuestion" ? t : "Will you switch Pokémon?").replace(/\s+/g, " ").trim();
 }
 
 function lastText(scene: BattleScene): string | undefined {

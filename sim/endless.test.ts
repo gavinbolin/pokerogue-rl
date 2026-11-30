@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Phaser from "phaser";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { EndlessEnv, isDecision } from "./env.ts";
+import { EndlessEnv, isDecision, SETTINGS_PROFILE } from "./env.ts";
 import { decisionRecord, RunLog } from "./log.ts";
 import { makePolicy } from "./policies.ts";
 
@@ -133,7 +133,7 @@ it("plays endless", async () => {
       pointCap: 15,
       withObs,
       turnLimit: Number(process.env.SIM_TURN_LIMIT || 300),
-      battleStyle: (process.env.SIM_STYLE === "switch" ? "switch" : "set") as "set" | "switch",
+      battleStyle: (process.env.SIM_STYLE === "set" ? "set" : "switch") as "set" | "switch",
       stallMs: Number(process.env.SIM_STALL_MS || 30000),
       maxDecisionsPerWave: Number(process.env.SIM_MAX_DECISIONS_PER_WAVE || 1500),
       onWave: (w: Record<string, unknown>) => log.write({ t: "wave", ...w }),
@@ -142,7 +142,7 @@ it("plays endless", async () => {
     const features = featEnv ? (featEnv === "none" ? [] : featEnv.split(",")) : undefined;
     const env = new EndlessEnv(phaserGame, realRand, { ...opts, features });
     const policy = makePolicy(policyName, seed);
-    log.write({ t: "start", seed, policy: policyName, gamePin: pin, mode: "ENDLESS", team: env.team, maxWaves, turnLimit: opts.turnLimit, battleStyle: opts.battleStyle, withObs, features: env.features });
+    log.write({ t: "start", seed, policy: policyName, gamePin: pin, mode: "ENDLESS", team: env.team, maxWaves, turnLimit: opts.turnLimit, battleStyle: opts.battleStyle, settingsProfile: SETTINGS_PROFILE.id, withObs, features: env.features });
     say(`seed=${seed} team=${env.team.speciesIds.join(",")} (${env.team.points}/${env.team.cap} pts)`);
 
     mute();

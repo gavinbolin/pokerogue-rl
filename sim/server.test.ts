@@ -37,7 +37,7 @@ import net from "node:net";
 import path from "node:path";
 import Phaser from "phaser";
 import { afterAll, beforeAll, it } from "vitest";
-import { ALL_FEATURES, type Decision, type EndInfo, EndlessEnv, isDecision } from "./env.ts";
+import { ALL_FEATURES, type Decision, type EndInfo, EndlessEnv, isDecision, SETTINGS_PROFILE } from "./env.ts";
 import { decisionRecord, RunLog } from "./log.ts";
 import { drawTeam } from "./team.ts";
 import { visualize } from "./visual.ts";
@@ -313,7 +313,8 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
         policy,
         maxWaves: req.maxWaves == null ? null : Number(req.maxWaves),
         withObs: req.obs !== false,
-        battleStyle: req.style === "switch" ? "switch" : "set",
+        // live default battle style is SWITCH (settings profile); "set" on request
+        battleStyle: req.style === "set" ? "set" : "switch",
         turnLimit: Number(req.turnLimit ?? 300),
         visual: req.visual ?? policy === "human",
         features,
@@ -336,6 +337,7 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
           maxWaves: opts.maxWaves,
           turnLimit: opts.turnLimit,
           battleStyle: opts.battleStyle,
+          settingsProfile: SETTINGS_PROFILE.id,
           withObs: opts.withObs,
           features: run.env.features,
           time: new Date().toISOString(),

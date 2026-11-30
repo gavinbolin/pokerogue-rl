@@ -26,7 +26,7 @@ const { values: v } = parseArgs({
     "no-obs": { type: "boolean", default: false },
     team: { type: "string" },
     "turn-limit": { type: "string", default: "300" },
-    style: { type: "string", default: "set" },
+    style: { type: "string", default: "switch" },
     "stall-ms": { type: "string", default: "30000" },
     verbose: { type: "boolean", default: false },
   },
