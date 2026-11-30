@@ -26,15 +26,16 @@ Slot layout (N_ACTIONS = 213):
   89-104  item:i (0..15)               xfer_item:i, discard_item:i;  105 item:all (xfer_item:all, discard_item:all)
   106-115 qty:n (n 1..10)              xfer_qty:n, discard_qty:n
   116 xfer_mode, 117 back, 118 cancel (Cancel / Done), 119 Yes (discard_yes, check_release_yes,
-          check_unsplice_yes, check_rename_ok), 120 No (discard_no, check_release_no, check_unsplice_no,
-          check_rename_cancel)
+          check_unsplice_yes, check_rename_ok, rename_ok), 120 No (discard_no, check_release_no,
+          check_unsplice_no, check_rename_cancel, rename_cancel)
   121-168 slot:s/relearn:k             6 x 8 (Memory Mushroom)
   169-204 splice:i+j                   6 x 6 (DNA Splicers)
   205-212 overflow                     any id that is unknown, out of range, or collides with an
                                        already-used slot, in list order (counted in `stats`), e.g. the
                                        reward screen's check_team and the Check Team option menu
                                        (check_swap / check_evo / check_unsplice / check_release / check_form:i /
-                                       check_rename) and the command menu's baton:s (Pass Baton, with a Baton held)
+                                       check_rename), the command menu's baton:s (Pass Baton, with a Baton held) and
+                                       rename:s (rename_party; off in training)
 
 Ids that don't fit even the overflow are dropped from the mask (never seen in 200-run stress tests).
 """
@@ -73,6 +74,8 @@ _SINGLE = {
     "check_unsplice_no": 120,
     "check_rename_ok": 119,
     "check_rename_cancel": 120,
+    "rename_ok": 119,
+    "rename_cancel": 120,
 }
 # (regex, base, limit, extra) ; slot = base + n for 0 <= n < limit
 _INDEXED = [
