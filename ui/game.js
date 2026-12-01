@@ -577,12 +577,12 @@ class CommandScreen extends Screen {
     this.cols = 2;
     const has = pre => d.actions.some(a => a.id === pre || a.id.startsWith(`${pre}:`));
     const run = findAction(d, "run");
-    const known = /^(move|struggle|ball|switch|baton|rename|run|tera)(:|$)/;
+    const known = /^(move|struggle|ball|switch|baton|rename|pause_evo|run|tera)(:|$)/;
     const other = d.actions.map((a, i) => ({ a, i })).filter(x => !known.test(x.a.id));
     this.items = [
       { label: "Fight", enabled: has("move") || has("struggle"), act: () => (has("move") ? push(new FightScreen(d)) : choose(findAction(d, "struggle"))) },
       { label: "Ball", enabled: has("ball"), act: () => push(new BallScreen(d)) },
-      { label: "Pokémon", enabled: has("switch") || has("rename"), act: () => push(new PartyScreen(d, { filter: a => /^(switch|baton|rename):/.test(a.id), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
+      { label: "Pokémon", enabled: has("switch") || has("rename") || has("pause_evo"), act: () => push(new PartyScreen(d, { filter: a => /^(switch|baton|rename|pause_evo):/.test(a.id), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
       { label: "Run", enabled: run >= 0, act: () => choose(run) },
     ];
     if (other.length) {
@@ -954,10 +954,23 @@ class ListScreen extends Screen {
   }
 }
 
-/** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
-function switchOption(a) {
+/** addCommonOptions entries shown in a party option menu: Rename (rename_party / rename_more), Pause / Unpause Evolution (pause_evo). */
+function commonOption(a) {
   if (a.id.startsWith("rename:")) {
     return "Rename";
+  }
+  if (a.id.startsWith("pause_evo:")) {
+    return a.data?.paused ? "Unpause Evolution" : "Pause Evolution";
+  }
+  return null;
+}
+const hasCommon = d => d.actions.some(a => /^(rename|pause_evo):/.test(a.id));
+
+/** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
+function switchOption(a) {
+  const c = commonOption(a);
+  if (c) {
+    return c;
   }
   if (a.id.startsWith("baton:") || a.data?.baton) {
     return "Pass Baton";
@@ -966,7 +979,8 @@ function switchOption(a) {
 }
 
 /** Option menu labels on item-target party screens: Apply / Teach (TM), and Rename (rename_party). */
-const itemOption = d => a => (a.id.startsWith("rename:") ? "Rename" : d.sub === "TM_MODIFIER" ? "Teach" : d.sub === "REVIVAL_BLESSING" ? "Revive" : "Apply");
+const itemOption = d => a =>
+  commonOption(a) ?? (d.sub === "TM_MODIFIER" ? "Teach" : d.sub === "REVIVAL_BLESSING" ? "Revive" : d.sub === "RELEASE" ? "Release" : d.sub === "SPLICE" ? a.label : "Apply");
 
 /** A list of hand-made entries [{label, act}] (not 1:1 with actions); `back` runs on X / Esc. */
 function menuScreen(d, title, entries, back = null, header = "") {
@@ -1051,7 +1065,9 @@ function transferScreen(d) {
   const items = d.context?.items ?? [];
   const it = d.context?.item === "all" ? "all items" : items[d.context?.item]?.name ?? "the item";
   const qty = d.context?.qty ? ` x${d.context.qty}` : "";
-  const s = new PartyScreen(d, { filter: a => a.id.startsWith("xfer_to:"), cancelId: "back", cancelLabel: "Back", prompt: `Give ${it}${qty} to?` });
+  // with rename_more / pause_evo the live target menu (Transfer, Rename, Pause Evolution) opens per mon
+  const menu = hasCommon(d) ? a => commonOption(a) ?? "Transfer" : undefined;
+  const s = new PartyScreen(d, { filter: a => /^(xfer_to|rename|pause_evo):/.test(a.id), cancelId: "back", cancelLabel: "Back", prompt: `Give ${it}${qty} to?`, menu });
   return s;
 }
 /** Check Team (party CHECK mode): mon -> option menu -> swap target / Yes-No confirm. */
@@ -1307,22 +1323,24 @@ function rootScreen(d) {
       if (d.sub === "DISCARD" && d.context?.stage) {
         return discardScreen(d);
       }
+      if (d.context?.stage === "rename") {
+        return new RenameScreen(d); // rename box over a battle switch / item-target / transfer / release screen
+      }
       if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
         return transferScreen(d);
-      }
-      if (d.context?.stage === "rename") {
-        return new RenameScreen(d); // rename box over a battle switch / item-target screen (rename_party)
       }
       if (d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH") {
         return new PartyScreen(d, { cancelId: "cancel", menu: switchOption });
       }
-      if (d.actions.some(a => a.id.startsWith("rename:"))) {
+      if (hasCommon(d)) {
         return new PartyScreen(d, { cancelId: "cancel", menu: itemOption(d) });
       }
       return new PartyScreen(d, { cancelId: "cancel" });
     case "catch_full":
       return new PartyScreen(d, {
-        filter: a => a.id.startsWith("release:"),
+        filter: a => /^(release|rename|pause_evo):/.test(a.id),
+        // live: after "Yes", the RELEASE party screen's option menu (Release, Rename, Pause Evolution)
+        menu: hasCommon(d) ? a => commonOption(a) ?? "Release" : undefined,
         cancelId: "keep_party",
         cancelLabel: "Don't keep",
         prompt: `Release one to keep ${d.context?.caught ?? "the new Pokémon"}?`,
