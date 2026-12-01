@@ -3,6 +3,7 @@
  * driving it with keystrokes like a player would. Needs a running server (`npm run play`).
  *   node scripts/ui-shots.mjs [--url http://127.0.0.1:8765/] [--out runs/ui-shots] [--port 9339] [--seed 2024]
  * Sections 1-8 (pass 1-4 screens) reset with style "set" so their shots stay as before; section 9 uses the live default (switch).
+ * Sections 1-9 use the pass-5 feature list (P5_FEATURES); section 10 (pass 6) uses every feature.
  * Drives the API to set up states (reset, steps), reloads the page, and presses keys for menus.
  * Leaves no browser running and deletes its temp profile.
  */
@@ -109,10 +110,13 @@ try {
     }
     return r;
   };
+  // sections 1-9 (passes 1-5) run with the pass-5 feature list so their play (and shots) stay as before; pass 6
+  // actions (rename_more, pause_evo) would change the random-ish picks.
+  const P5_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party"];
   const pickCmd = d => (d.kind === "command" ? Math.max(0, d.actions.findIndex(a => a.id.startsWith("move:"))) : d.kind === "reward" ? d.actions.findIndex(a => a.id === "skip") : d.kind === "catch_full" ? d.actions.length - 1 : 0);
 
   // 1. battle + fight menu
-  let r = await api("reset", { seed: v.seed, policy: "human", style: "set", out: "runs/ui-shots/log" });
+  let r = await api("reset", { seed: v.seed, policy: "human", features: P5_FEATURES, style: "set", out: "runs/ui-shots/log" });
   r = await stepUntil(r, d => d.kind === "command" && d.wave >= 2, pickCmd);
   await load();
   await shot("1-battle-command");
@@ -179,7 +183,7 @@ try {
     r = await api("state");
   };
   for (let run = 0; run < 25 && todo.size; run++) {
-    r = await api("reset", { seed: `${v.seed}-f${run}`, policy: "human", style: "set", out: "runs/ui-shots/log" });
+    r = await api("reset", { seed: `${v.seed}-f${run}`, policy: "human", features: P5_FEATURES, style: "set", out: "runs/ui-shots/log" });
     for (let n = 0; n < 2500 && r.decision && todo.size; n++) {
       const d = r.decision;
       if (todo.has("learn") && d.kind === "learn_move" && !d.sub && find("keep") >= 0) {
@@ -234,7 +238,7 @@ try {
 
   // 6. Tera, Lock Rarities and Discard. Tera Orb / Lock Capsule are rare drops, so this uses an
   // unlogged run (log: false) and the debug_give test helper, which the server refuses on logged runs.
-  r = await api("reset", { seed: `${v.seed}-p2`, policy: "human", style: "set", log: false });
+  r = await api("reset", { seed: `${v.seed}-p2`, policy: "human", features: P5_FEATURES, style: "set", log: false });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   r = await api("debug_give", {
     items: [
@@ -301,7 +305,7 @@ try {
   // 7. Check Team from the reward screen: Mega stone toggle, pause evolution, unsplice, swap, release confirm.
   // Unlogged run with a fixed team (Sableye, Bulbasaur, Charmander, Squirtle) and debug_give (Sablenite on
   // Sableye, Squirtle spliced into Charmander). As live, the item starts active: Sableye goes Mega after that reward.
-  r = await api("reset", { seed: `${v.seed}-p3`, policy: "human", style: "set", log: false, team: [302, 1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p3`, policy: "human", features: P5_FEATURES, style: "set", log: false, team: [302, 1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "reward", pickCmd);
   if (r.decision) {
     r = await api("debug_give", { items: [{ name: "FORM_CHANGE_ITEM", slot: 0, type: "SABLENITE" }, { name: "FUSE", slot: 2, into: 3 }] });
@@ -351,7 +355,7 @@ try {
 
   // 8. Rename (Check Team) and the party switch options (Send Out / Pass Baton). Unlogged fixed-team run
   // (Bulbasaur, Charmander, Squirtle). The nickname is typed into the Play UI's input like the live modal.
-  r = await api("reset", { seed: `${v.seed}-p4`, policy: "human", style: "set", log: false, team: [1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p4`, policy: "human", features: P5_FEATURES, style: "set", log: false, team: [1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   if (r.decision) {
     await load();
@@ -411,7 +415,7 @@ try {
 
   // 9. Pass 5: Rename from the battle switch screen, Able / Not able on the transfer targets, TM labels, and the
   // live SWITCH battle style prompt. Unlogged fixed-team runs.
-  r = await api("reset", { seed: `${v.seed}-p5`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p5`, policy: "human", features: P5_FEATURES, log: false, team: [1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   if (r.decision) {
     await load();
@@ -462,7 +466,7 @@ try {
   }
   // a TM target screen (Learned / Able / Not able) from random-ish play, best effort
   for (let run = 0; run < 20; run++) {
-    r = await api("reset", { seed: `${v.seed}-p5tm${run}`, policy: "human", log: false });
+    r = await api("reset", { seed: `${v.seed}-p5tm${run}`, policy: "human", features: P5_FEATURES, log: false });
     for (let n = 0; n < 1500 && r.decision; n++) {
       const d = r.decision;
       if (d.kind === "party" && d.sub === "TM_MODIFIER") {
@@ -479,6 +483,91 @@ try {
   }
   if (r.decision) {
     await api("abandon");
+  }
+
+  // 10. Pass 6: Pause / Unpause Evolution (pause_evo) and Rename (rename_more) on the remaining party menus.
+  r = await api("reset", { seed: `${v.seed}-p6`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await stepUntil(r, d => d.kind === "command", pickCmd);
+  if (r.decision) {
+    await load();
+    await key("ArrowDown"); // Pokémon
+    await key("z");
+    await key("z"); // field mon -> Rename / Pause Evolution
+    await shot("16-switch-menu-pause");
+    await key("x");
+    await key("x");
+    r = await api("step", { index: find("pause_evo:0") });
+    await load();
+    await key("ArrowDown");
+    await key("z");
+    await key("z");
+    await shot("16-switch-menu-unpause"); // label flips after the toggle
+    await key("x");
+    await key("x");
+    // Revival Blessing: debug the move onto the lead and faint slot 2 (unlogged run)
+    r = await api("debug_give", { items: [{ name: "MOVE", slot: 0, type: "REVIVAL_BLESSING", into: 0 }, { name: "HP", slot: 2, count: 0 }] });
+    r = await api("step", { index: find("move:0") });
+    r = await stepUntil(r, d => d.kind === "party" && d.sub === "REVIVAL_BLESSING", d => (d.kind === "target" ? 0 : pickCmd(d)), 20);
+    if (r.decision?.sub === "REVIVAL_BLESSING") {
+      await load();
+      await shot("16-revival-blessing");
+      await key("ArrowDown");
+      await key("ArrowDown");
+      await key("z");
+      await shot("16-revival-blessing-menu"); // Revive / Rename / Pause Evolution
+      await key("x");
+    } else {
+      console.log("(revival blessing screen not reached)");
+    }
+  }
+  if (r.decision) {
+    await api("abandon");
+  }
+  r = await api("reset", { seed: `${v.seed}-p6t`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await stepUntil(r, d => d.kind === "reward", pickCmd);
+  if (r.decision) {
+    r = await api("debug_give", { items: [{ name: "LEFTOVERS", slot: 0 }] });
+    r = await api("step", { index: find("transfer") });
+    r = await api("step", { index: find("xfer_from:0") });
+    r = await api("step", { index: find("xfer_item:0") });
+    await load();
+    await key("z");
+    await shot("16-transfer-to-menu"); // Transfer / Rename / Pause Evolution
+    await key("x");
+    await api("abandon");
+  }
+  // DNA Splicers screen: follow a stress-test run (random policy, seed 1017) by action id to its DNA Splicers offer
+  const src = "runs/stress_pass5/endless_seed1017_random.jsonl";
+  if (fs.existsSync(src)) {
+    const recs = fs.readFileSync(src, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
+    r = await api("reset", { seed: recs[0].seed, policy: "human", log: false, style: recs[0].battleStyle });
+    for (const rec of recs) {
+      if (rec.t !== "d" || !r.decision) {
+        continue;
+      }
+      const dna = rec.actions.find(a => /DNA Splicers/.test(a.label));
+      if (dna) {
+        r = await api("step", { index: find(dna.id) });
+        break;
+      }
+      if (find(rec.action) < 0) {
+        break;
+      }
+      r = await api("step", { index: find(rec.action) });
+    }
+    if (r.decision?.sub === "SPLICE") {
+      await load();
+      await key("z");
+      await shot("16-splice-menu"); // Splice choices / Rename / Pause Evolution
+      await key("x");
+    } else {
+      console.log("(splice screen not reached)");
+    }
+    if (r.decision) {
+      await api("abandon");
+    }
+  } else {
+    console.log(`(no ${src}; splice shot skipped)`);
   }
 } finally {
   try {
