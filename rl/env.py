@@ -89,8 +89,10 @@ def party_hp_frac(obs: dict) -> float:
 
 
 # Live-UI features left out of training runs (Gavin, 2026-11-27): Check Team (bots wasted moves and released mons
-# with it) and Rename (bots can't type a name; rename_party is Rename on the other party screens). Human play (Play.bat) keeps every feature. pass_baton stays on.
-TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party")
+# with it) and Rename (bots can't type a name; rename_party / rename_more are Rename on the other party screens).
+# pause_evo (pass 6, Pause Evolution outside Check Team) is left out the same way as Check Team's own Pause Evolution
+# until Gavin decides otherwise. Human play (Play.bat) keeps every feature. pass_baton stays on.
+TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo")
 
 
 def parse_feature_list(s: str | None):

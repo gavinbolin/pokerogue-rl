@@ -35,7 +35,7 @@ Slot layout (N_ACTIONS = 213):
                                        reward screen's check_team and the Check Team option menu
                                        (check_swap / check_evo / check_unsplice / check_release / check_form:i /
                                        check_rename), the command menu's baton:s (Pass Baton, with a Baton held) and
-                                       rename:s (rename_party; off in training)
+                                       rename:s (rename_party / rename_more) and pause_evo:s (pause_evo); all off in training
 
 Ids that don't fit even the overflow are dropped from the mask (never seen in 200-run stress tests).
 """
