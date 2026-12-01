@@ -164,6 +164,13 @@ function applySettingsProfile(): void {
 
 /** Item-target party modes whose live option menu has Rename (addCommonOptions). */
 const RENAME_MODES = new Set<PartyUiMode>([PartyUiMode.MODIFIER, PartyUiMode.EVOLUTION_ITEM_MODIFIER, PartyUiMode.FORM_CHANGE_ITEM_MODIFIER, PartyUiMode.TM_MODIFIER]);
+/** The other party modes with addCommonOptions that this driver opens (rename_more). */
+const RENAME_MORE_MODES = new Set<PartyUiMode>([PartyUiMode.REVIVAL_BLESSING, PartyUiMode.SPLICE]);
+
+/** PartyUiHandler.addCommonOptions shows Pause / Unpause Evolution only for a mon (or its fusion) that can evolve. */
+function canEvolve(q: PlayerPokemon): boolean {
+  return speciesDataRegistry.hasEvolutions(q.species.speciesId) || (q.isFusion() && !!q.fusionSpecies && speciesDataRegistry.hasEvolutions(q.fusionSpecies.speciesId));
+}
 
 export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndInfo).done;
 
@@ -192,8 +199,15 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   screen (command menu Pokémon), faint / post-battle switch, and the item-target screens
  *                   (MODIFIER, EVOLUTION_ITEM_MODIFIER, FORM_CHANGE_ITEM_MODIFIER, TM_MODIFIER): `rename:s` appended
  *                   last, then a rename stage (`rename_ok` with step `text` / `rename_cancel`) back to that screen
+ *   rename_more   - Rename on the remaining live party screens with addCommonOptions: Revival Blessing, DNA Splicers,
+ *                   the full-party catch release screen (on the catch_full decision; live: after "Yes", in the
+ *                   RELEASE party screen), the RELEASE party screen and the transfer target list: `rename:s` appended
+ *   pause_evo     - Pause / Unpause Evolution (addCommonOptions, members that can evolve) on every screen that has
+ *                   Rename above (command menu switch, faint / post-battle switch, item targets, TM, Revival Blessing,
+ *                   splice, release, transfer target): `pause_evo:s` appended last; toggles pauseEvolutions like
+ *                   PartyUiHandler.processUnpauseEvolutionOption and stays on the same screen
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -299,6 +313,18 @@ export class EndlessEnv {
           throw new Error("FUSE needs two different party slots");
         }
         a.fuse(b); // also drops b (items move over) and queues b's moves as LearnMovePhases, as in the game
+        continue;
+      }
+      if (it.name === "HP") {
+        // set party[slot]'s HP to `count` (0 = fainted), e.g. to open Revival Blessing's party screen
+        const q = scene.getPlayerParty()[it.slot ?? 0];
+        if (!q) {
+          throw new Error("HP needs a party slot");
+        }
+        q.hp = Math.max(0, Math.min(q.getMaxHp(), it.count ?? 0));
+        if (q.hp === 0) {
+          q.resetStatus?.(true, false, false, false);
+        }
         continue;
       }
       if (it.name === "MOVE") {
@@ -861,7 +887,25 @@ export class EndlessEnv {
     if (this.has("rename_party")) {
       this.renameActions(p, phase, "SWITCH");
     }
+    // PAUSE / UNPAUSE EVOLUTION (pause_evo, appended last): same party screen.
+    if (this.has("pause_evo")) {
+      this.pauseActions(p);
+    }
     return p;
+  }
+
+  /** `pause_evo:s` for every member that can evolve: toggles pauseEvolutions (processUnpauseEvolutionOption), same screen. */
+  private pauseActions(p: Pending): void {
+    this.scene.getPlayerParty().forEach((q, s) => {
+      if (!canEvolve(q)) {
+        return;
+      }
+      const paused = !!q.pauseEvolutions;
+      this.add(p, { id: `pause_evo:${s}`, label: `${paused ? "Unpause" : "Pause"} Evolution (${monName(q)})`, data: { slot: s, species: q.species.speciesId, paused } }, () => {
+        q.pauseEvolutions = !q.pauseEvolutions;
+        return true;
+      });
+    });
   }
 
   /** `rename:s` for every party member (addCommonOptions), opening the rename box over this screen. */
@@ -1090,8 +1134,7 @@ export class EndlessEnv {
       if (party.length >= 2 && this.swappable(s)) {
         this.add(p, { id: "check_swap", label: "Swap" }, () => ((this.chk = { slot: s, stage: "swap" }), true));
       }
-      const hasEvo = speciesDataRegistry.hasEvolutions(q.species.speciesId) || (q.isFusion() && !!q.fusionSpecies && speciesDataRegistry.hasEvolutions(q.fusionSpecies.speciesId));
-      if (hasEvo) {
+      if (canEvolve(q)) {
         this.add(p, { id: "check_evo", label: q.pauseEvolutions ? "Unpause Evolution" : "Pause Evolution", data: { paused: !!q.pauseEvolutions } }, () => {
           q.pauseEvolutions = !q.pauseEvolutions;
           this.chk = {};
@@ -1296,6 +1339,13 @@ export class EndlessEnv {
       });
     }
     back(x.item !== "all" && x.qty != null && items[x.item as number]?.getStackCount() > 1 ? { from, item: x.item } : { from });
+    // live transfer target menu: Transfer + addCommonOptions (Rename, Pause Evolution) on every member.
+    if (this.has("rename_more")) {
+      this.renameActions(p, phase, "MODIFIER_TRANSFER");
+    }
+    if (this.has("pause_evo")) {
+      this.pauseActions(p);
+    }
     return p;
   }
 
@@ -1465,6 +1515,9 @@ export class EndlessEnv {
         if (this.has("rename_party")) {
           this.renameActions(p, phase, enumName(PartyUiMode, mode));
         }
+        if (this.has("pause_evo")) {
+          this.pauseActions(p);
+        }
         this.slotTexts(p, h, mode);
         return p;
       }
@@ -1487,6 +1540,12 @@ export class EndlessEnv {
           this.add(p, { id: `slot:${s}`, label: `Release ${q.name}`, data: { slot: s, species: q.species.speciesId } }, () => releaseSlot(scene, h, s));
         });
         cancel("Don't release");
+        if (this.has("rename_more")) {
+          this.renameActions(p, phase, "RELEASE");
+        }
+        if (this.has("pause_evo")) {
+          this.pauseActions(p);
+        }
         return p;
       case PartyUiMode.MOVE_MODIFIER: {
         const mf = h.moveSelectFilter as (m: any) => string | null;
@@ -1533,6 +1592,12 @@ export class EndlessEnv {
     }
     if (this.has("rename_party") && RENAME_MODES.has(mode)) {
       this.renameActions(p, phase, enumName(PartyUiMode, mode));
+    }
+    if (this.has("rename_more") && RENAME_MORE_MODES.has(mode)) {
+      this.renameActions(p, phase, enumName(PartyUiMode, mode));
+    }
+    if (this.has("pause_evo") && (RENAME_MODES.has(mode) || RENAME_MORE_MODES.has(mode))) {
+      this.pauseActions(p);
     }
     this.slotTexts(p, h, mode);
     return p;
@@ -1621,6 +1686,13 @@ export class EndlessEnv {
         });
       });
       this.add(p, { id: "keep_party", label: `Don't keep ${caught?.name ?? "new mon"}` }, () => pickOption(h, 3));
+      // live: "Yes" opens the RELEASE party screen, whose option menu also has Rename / Pause Evolution.
+      if (this.has("rename_more")) {
+        this.renameActions(p, phase, "RELEASE");
+      }
+      if (this.has("pause_evo")) {
+        this.pauseActions(p);
+      }
       return p;
     }
     const kind: DecisionKind = name === "SelectBiomePhase" ? "biome" : "option";
