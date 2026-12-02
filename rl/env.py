@@ -91,8 +91,10 @@ def party_hp_frac(obs: dict) -> float:
 # Live-UI features left out of training runs (Gavin, 2026-11-27): Check Team (bots wasted moves and released mons
 # with it) and Rename (bots can't type a name; rename_party / rename_more are Rename on the other party screens).
 # pause_evo (pass 6, Pause Evolution outside Check Team) is left out the same way as Check Team's own Pause Evolution
-# until Gavin decides otherwise. Human play (Play.bat) keeps every feature. pass_baton stays on.
-TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo")
+# until Gavin decides otherwise. release_steps / splice_steps (pass 7) split the full-party release and DNA Splicers
+# picks into the live multi-step screens with Cancel; training keeps the one-pick forms (same outcomes, no Cancel
+# loops, same action meaning as the trained models). Human play (Play.bat) keeps every feature. pass_baton stays on.
+TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps")
 
 
 def parse_feature_list(s: str | None):

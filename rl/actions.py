@@ -13,7 +13,7 @@ Slot layout (N_ACTIONS = 213):
   8       tera:struggle
   9       struggle
   10-15   party slot s (0..5)          switch:s, slot:s, release:s, xfer_from:s, xfer_to:s, discard_from:s,
-                                       check_mon:s, check_swap:s (Check Team)
+                                       check_mon:s, check_swap:s (Check Team), splice_from:s (splice_steps)
   16-20   ball:t (t 0..4)              POKE / GREAT / ULTRA / ROGUE / MASTER
   21      run
   22-25   target:b (BattlerIndex 0..3), 26 target:all
@@ -25,7 +25,7 @@ Slot layout (N_ACTIONS = 213):
   81-88   opt:i (0..7)                 biome choice / yes-no prompts
   89-104  item:i (0..15)               xfer_item:i, discard_item:i;  105 item:all (xfer_item:all, discard_item:all)
   106-115 qty:n (n 1..10)              xfer_qty:n, discard_qty:n
-  116 xfer_mode, 117 back, 118 cancel (Cancel / Done), 119 Yes (discard_yes, check_release_yes,
+  116 xfer_mode, 117 back, 118 cancel (Cancel / Done), 119 Yes (discard_yes, check_release_yes, release_open,
           check_unsplice_yes, check_rename_ok, rename_ok), 120 No (discard_no, check_release_no,
           check_unsplice_no, check_rename_cancel, rename_cancel)
   121-168 slot:s/relearn:k             6 x 8 (Memory Mushroom)
@@ -69,6 +69,7 @@ _SINGLE = {
     "discard_yes": 119,
     "discard_no": 120,
     "check_release_yes": 119,
+    "release_open": 119,
     "check_release_no": 120,
     "check_unsplice_yes": 119,
     "check_unsplice_no": 120,
@@ -81,7 +82,7 @@ _SINGLE = {
 _INDEXED = [
     (re.compile(r"^move:(\d+)$"), 0, 4),
     (re.compile(r"^tera:(\d+)$"), 4, 4),
-    (re.compile(r"^(?:switch|slot|release|xfer_from|xfer_to|discard_from|check_mon|check_swap):(\d+)$"), 10, 6),
+    (re.compile(r"^(?:switch|slot|release|xfer_from|xfer_to|discard_from|check_mon|check_swap|splice_from):(\d+)$"), 10, 6),
     (re.compile(r"^ball:(\d+)$"), 16, 5),
     (re.compile(r"^target:(\d+)$"), 22, 4),
     (re.compile(r"^reward:(\d+)$"), 27, 8),

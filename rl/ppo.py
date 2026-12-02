@@ -190,7 +190,7 @@ def main():
     ap.add_argument("--limit-penalty", type=float, default=2.0)
     ap.add_argument("--max-wave-decisions", type=int, default=300, help="cut an episode after this many decisions in one wave (0 = sim's own cap)")
     ap.add_argument("--max-episode-seconds", type=float, default=900)
-    ap.add_argument("--exclude-features", default="check_team,rename,rename_party,rename_more,pause_evo",
+    ap.add_argument("--exclude-features", default="check_team,rename,rename_party,rename_more,pause_evo,release_steps,splice_steps",
                     help="live-UI features left out of training and eval runs (comma list; 'none' = all on). Play.bat keeps all")
     # init / aux
     ap.add_argument("--resume", help="ppo checkpoint to continue from (model, optimizer, counters)")
