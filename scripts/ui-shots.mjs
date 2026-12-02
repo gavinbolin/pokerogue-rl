@@ -3,7 +3,8 @@
  * driving it with keystrokes like a player would. Needs a running server (`npm run play`).
  *   node scripts/ui-shots.mjs [--url http://127.0.0.1:8765/] [--out runs/ui-shots] [--port 9339] [--seed 2024]
  * Sections 1-8 (pass 1-4 screens) reset with style "set" so their shots stay as before; section 9 uses the live default (switch).
- * Sections 1-9 use the pass-5 feature list (P5_FEATURES); section 10 (pass 6) uses every feature.
+ * Sections 1-9 use the pass-5 feature list (P5_FEATURES), section 10 (pass 6) the pass-6 list (P6_FEATURES);
+ * section 11 (pass 7) uses every feature.
  * Drives the API to set up states (reset, steps), reloads the page, and presses keys for menus.
  * Leaves no browser running and deletes its temp profile.
  */
@@ -113,6 +114,8 @@ try {
   // sections 1-9 (passes 1-5) run with the pass-5 feature list so their play (and shots) stay as before; pass 6
   // actions (rename_more, pause_evo) would change the random-ish picks.
   const P5_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party"];
+  // section 10 (pass 6) keeps its own list so release_steps / splice_steps (pass 7) do not change its screens
+  const P6_FEATURES = [...P5_FEATURES, "rename_more", "pause_evo"];
   const pickCmd = d => (d.kind === "command" ? Math.max(0, d.actions.findIndex(a => a.id.startsWith("move:"))) : d.kind === "reward" ? d.actions.findIndex(a => a.id === "skip") : d.kind === "catch_full" ? d.actions.length - 1 : 0);
 
   // 1. battle + fight menu
@@ -486,7 +489,7 @@ try {
   }
 
   // 10. Pass 6: Pause / Unpause Evolution (pause_evo) and Rename (rename_more) on the remaining party menus.
-  r = await api("reset", { seed: `${v.seed}-p6`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p6`, policy: "human", features: P6_FEATURES, log: false, team: [1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   if (r.decision) {
     await load();
@@ -523,7 +526,7 @@ try {
   if (r.decision) {
     await api("abandon");
   }
-  r = await api("reset", { seed: `${v.seed}-p6t`, policy: "human", log: false, team: [1, 4, 7] });
+  r = await api("reset", { seed: `${v.seed}-p6t`, policy: "human", features: P6_FEATURES, log: false, team: [1, 4, 7] });
   r = await stepUntil(r, d => d.kind === "reward", pickCmd);
   if (r.decision) {
     r = await api("debug_give", { items: [{ name: "LEFTOVERS", slot: 0 }] });
@@ -540,7 +543,7 @@ try {
   const src = "runs/stress_pass5/endless_seed1017_random.jsonl";
   if (fs.existsSync(src)) {
     const recs = fs.readFileSync(src, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
-    r = await api("reset", { seed: recs[0].seed, policy: "human", log: false, style: recs[0].battleStyle });
+    r = await api("reset", { seed: recs[0].seed, policy: "human", features: P6_FEATURES, log: false, style: recs[0].battleStyle });
     for (const rec of recs) {
       if (rec.t !== "d" || !r.decision) {
         continue;
@@ -568,6 +571,79 @@ try {
     }
   } else {
     console.log(`(no ${src}; splice shot skipped)`);
+  }
+  // 11. Pass 7: the full-party catch as live (release_steps) and DNA Splicers in two picks (splice_steps).
+  r = await api("reset", { seed: "p7-rel", policy: "human", style: "set", log: false, team: [1, 4, 7, 10, 13, 16] });
+  r = await stepUntil(r, d => d.kind === "command", pickCmd);
+  if (r.decision) {
+    r = await api("debug_give", { items: [{ name: "MASTER_BALL" }] });
+    const balls = r.decision.actions.filter(a => a.id.startsWith("ball:"));
+    const ball = (balls.find(a => /Master/i.test(a.label)) ?? balls.at(-1))?.id;
+    if (ball) {
+      r = await api("step", { index: find(ball) });
+      r = await stepUntil(r, d => d.kind === "catch_full", d => (d.kind === "command" ? Math.max(0, find(ball)) : pickCmd(d)), 40);
+    }
+    if (r.decision?.kind === "catch_full" && find("release_open") >= 0) {
+      await load();
+      await shot("17-catch-full-yes-no"); // "Release a Pokémon to make room?" Yes / No
+      r = await api("step", { index: find("release_open") });
+      await load();
+      await shot("17-release-screen"); // RELEASE party screen with Cancel
+      await key("ArrowDown");
+      await key("z");
+      await shot("17-release-menu"); // Release / Rename / Pause Evolution
+      await key("x");
+    } else {
+      console.log("(full-party catch not reached)");
+    }
+    if (r.decision) {
+      await api("abandon");
+    }
+  }
+  if (fs.existsSync(src)) {
+    const recs = fs.readFileSync(src, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
+    r = await api("reset", { seed: recs[0].seed, policy: "human", log: false, style: recs[0].battleStyle });
+    for (const rec of recs) {
+      if (rec.t !== "d" || !r.decision) {
+        continue;
+      }
+      const dna = rec.actions.find(a => /DNA Splicers/.test(a.label));
+      if (dna) {
+        r = await api("step", { index: find(dna.id) });
+        break;
+      }
+      let i = find(rec.action);
+      const rel = /^release:(\d)$/.exec(rec.action);
+      if (i < 0 && rel && find("release_open") >= 0) {
+        // the log folded the full-party release; under release_steps it is Yes + that slot
+        r = await api("step", { index: find("release_open") });
+        i = find(`slot:${rel[1]}`);
+      }
+      if (i < 0) {
+        break;
+      }
+      r = await api("step", { index: i });
+    }
+    if (r.decision?.sub === "SPLICE" && r.decision.context?.stage === "from") {
+      await load();
+      await shot("17-splice-pick-first");
+      await key("z");
+      await shot("17-splice-apply-menu"); // Apply / Rename / Pause Evolution
+      await key("x");
+      const from = r.decision.actions.find(a => a.id.startsWith("splice_from:"));
+      r = await api("step", { index: find(from.id) });
+      await load();
+      await shot("17-splice-pick-partner"); // "Splice X with which Pokémon?"
+      await key("ArrowDown");
+      await key("z");
+      await shot("17-splice-menu-steps"); // Splice / Rename / Pause Evolution
+      await key("x");
+    } else {
+      console.log("(two-step splice screen not reached)");
+    }
+    if (r.decision) {
+      await api("abandon");
+    }
   }
 } finally {
   try {
