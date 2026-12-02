@@ -982,6 +982,20 @@ function switchOption(a) {
 const itemOption = d => a =>
   commonOption(a) ?? (d.sub === "TM_MODIFIER" ? "Teach" : d.sub === "REVIVAL_BLESSING" ? "Revive" : d.sub === "RELEASE" ? "Release" : d.sub === "SPLICE" ? a.label : "Apply");
 
+/** DNA Splicers in two picks (splice_steps), with the live option menus (Apply / Splice + Rename / Pause Evolution). */
+function spliceScreen(d) {
+  const first = d.context.stage === "from";
+  const from = d.context.from;
+  const name = from != null ? (shown?.obs ?? d.obs)?.party?.[from] : null;
+  return new PartyScreen(d, {
+    filter: a => /^(splice_from|splice|rename|pause_evo):/.test(a.id),
+    cancelId: first ? "cancel" : "back",
+    cancelLabel: first ? "Cancel" : "Back",
+    prompt: first ? "Splice which Pokémon?" : `Splice ${name?.nickname ?? name?.name ?? "it"} with which Pokémon?`,
+    menu: a => commonOption(a) ?? (a.id.startsWith("splice_from:") ? "Apply" : "Splice"),
+  });
+}
+
 /** A list of hand-made entries [{label, act}] (not 1:1 with actions); `back` runs on X / Esc. */
 function menuScreen(d, title, entries, back = null, header = "") {
   const s = new ListScreen(d, [], title, false, a => a.label, header);
@@ -1329,6 +1343,9 @@ function rootScreen(d) {
       if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
         return transferScreen(d);
       }
+      if (d.sub === "SPLICE" && d.context?.stage) {
+        return spliceScreen(d); // splice_steps: Apply on the first mon, then Splice on the partner
+      }
       if (d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH") {
         return new PartyScreen(d, { cancelId: "cancel", menu: switchOption });
       }
@@ -1337,6 +1354,10 @@ function rootScreen(d) {
       }
       return new PartyScreen(d, { cancelId: "cancel" });
     case "catch_full":
+      if (findAction(d, "release_open") >= 0) {
+        // release_steps: the live [Yes / No] prompt; Yes opens the RELEASE party screen
+        return new ListScreen(d, all, `${d.context?.caught ?? "The new Pokémon"}: your party is full. Release a Pokémon to make room?`, false, a => (a.id === "release_open" ? "Yes" : a.id === "keep_party" ? "No" : a.label));
+      }
       return new PartyScreen(d, {
         filter: a => /^(release|rename|pause_evo):/.test(a.id),
         // live: after "Yes", the RELEASE party screen's option menu (Release, Rename, Pause Evolution)
