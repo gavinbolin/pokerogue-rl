@@ -206,8 +206,15 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   Rename above (command menu switch, faint / post-battle switch, item targets, TM, Revival Blessing,
  *                   splice, release, transfer target): `pause_evo:s` appended last; toggles pauseEvolutions like
  *                   PartyUiHandler.processUnpauseEvolutionOption and stays on the same screen
+ *   release_steps - full-party catch as live: the catch_full prompt is Yes (`release_open`) / No (`keep_party`); Yes
+ *                   opens the RELEASE party screen (`slot:s` releases at once, as live RELEASE mode has no confirm;
+ *                   `cancel` goes back to the prompt), which carries the rename_more / pause_evo options. Without
+ *                   it the prompt folds Yes + pick into `release:s`
+ *   splice_steps  - DNA Splicers as live: pick the first mon (`splice_from:s`, Apply), then the partner
+ *                   (`splice:i+j`, Splice) or `back` to the first pick; `cancel` on the first pick leaves the item.
+ *                   Without it the screen folds both picks into `splice:i+j` (and has no Cancel)
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -267,6 +274,8 @@ export class EndlessEnv {
   private stepText: string | undefined;
   private features_: Feature[];
   private pendingRelease: number | null = null;
+  /** splice_steps: the first mon picked on the DNA Splicers screen (live transferMode / transferCursor). */
+  private spl: { phase: any; from: number } | null = null;
   private step_ = 0;
   private forced = 0;
   private autoSteps = 0;
@@ -888,6 +897,46 @@ export class EndlessEnv {
       this.renameActions(p, phase, "SWITCH");
     }
     // PAUSE / UNPAUSE EVOLUTION (pause_evo, appended last): same party screen.
+    if (this.has("pause_evo")) {
+      this.pauseActions(p);
+    }
+    return p;
+  }
+
+  /**
+   * DNA Splicers as live (splice_steps): PartyUiHandler SPLICE mode. First pick: Apply on a mon that passes the
+   * filter starts transferMode; cancel calls back (6, CANCEL). Second pick: Splice on any other passing mon calls
+   * back (transferCursor, cursor); cancel there is clearTransfer (back to the first pick). Rename / Pause Evolution
+   * (addCommonOptions) are on both picks and come back to the same pick.
+   */
+  private spliceDecision(phase: any, h: AnyHandler, p: Pending, ok: (q: PlayerPokemon) => boolean, call: (...a: unknown[]) => () => boolean): Pending {
+    const party = this.scene.getPlayerParty();
+    if (this.spl && (this.spl.phase !== phase || !party[this.spl.from])) {
+      this.spl = null;
+    }
+    const from = this.spl?.from;
+    p.decision.context = { ...(p.decision.context ?? {}), stage: from == null ? "from" : "into", ...(from != null ? { from } : {}) };
+    if (from == null) {
+      party.forEach((q, s) => {
+        if (ok(q)) {
+          this.add(p, { id: `splice_from:${s}`, label: `Apply to ${monName(q)}`, data: { slot: s, species: q.species.speciesId } }, () => ((this.spl = { phase, from: s }), true));
+        }
+      });
+      this.add(p, { id: "cancel", label: "Cancel" }, () => ((this.spl = null), call(6, PartyOption.CANCEL)()));
+    } else {
+      party.forEach((q, j) => {
+        if (j !== from && ok(q)) {
+          this.add(p, { id: `splice:${from}+${j}`, label: `Splice ${monName(party[from])} + ${monName(q)}`, data: { from, into: j, slot: j } }, () => {
+            this.spl = null;
+            return call(from, j)();
+          });
+        }
+      });
+      this.add(p, { id: "back", label: "Back" }, () => ((this.spl = null), true));
+    }
+    if (this.has("rename_more")) {
+      this.renameActions(p, phase, "SPLICE");
+    }
     if (this.has("pause_evo")) {
       this.pauseActions(p);
     }
@@ -1539,7 +1588,7 @@ export class EndlessEnv {
         party.forEach((q, s) => {
           this.add(p, { id: `slot:${s}`, label: `Release ${q.name}`, data: { slot: s, species: q.species.speciesId } }, () => releaseSlot(scene, h, s));
         });
-        cancel("Don't release");
+        cancel(this.has("release_steps") ? "Cancel" : "Don't release");
         if (this.has("rename_more")) {
           this.renameActions(p, phase, "RELEASE");
         }
@@ -1574,6 +1623,9 @@ export class EndlessEnv {
         });
         break;
       case PartyUiMode.SPLICE:
+        if (this.has("splice_steps")) {
+          return this.spliceDecision(phase, h, p, ok, call);
+        }
         party.forEach((a, i) => {
           party.forEach((b, j) => {
             if (i !== j && ok(a) && ok(b)) {
@@ -1679,6 +1731,12 @@ export class EndlessEnv {
       const party = this.scene.getPlayerParty();
       const caught = this.scene.getEnemyField().find(e => e.isActive(true)) ?? this.scene.getEnemyPokemon(false);
       const p = this.base(phase, "catch_full", { context: { caught: caught?.name, species: caught?.species?.speciesId, level: caught?.level } });
+      if (this.has("release_steps")) {
+        // live menu [Summary, Pokédex, Yes, No]: Yes opens the RELEASE party screen (partyDecision), No lets it go
+        this.add(p, { id: "release_open", label: `Yes (release one to keep ${caught?.name ?? "new mon"})` }, () => pickOption(h, 2));
+        this.add(p, { id: "keep_party", label: `Don't keep ${caught?.name ?? "new mon"}` }, () => pickOption(h, 3));
+        return p;
+      }
       party.forEach((q, s) => {
         this.add(p, { id: `release:${s}`, label: `Release ${q.name} to keep ${caught?.name ?? "new mon"}`, data: { slot: s } }, () => {
           this.pendingRelease = s;
