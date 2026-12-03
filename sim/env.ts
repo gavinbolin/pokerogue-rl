@@ -213,8 +213,12 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *   splice_steps  - DNA Splicers as live: pick the first mon (`splice_from:s`, Apply), then the partner
  *                   (`splice:i+j`, Splice) or `back` to the first pick; `cancel` on the first pick leaves the item.
  *                   Without it the screen folds both picks into `splice:i+j` (and has no Cancel)
+ *   splice_unsplice - Unsplice on the DNA Splicers party screen, as live (PartyUiHandler SPLICE mode adds UNSPLICE
+ *                   after the common options for a fused member, on both picks): `unsplice:s` appended last, then a
+ *                   confirm (`context.stage` `unsplice`: `unsplice_yes` unfuses, `unsplice_no`), both back to the
+ *                   same splice screen and pick (processUnspliceOption)
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -276,6 +280,8 @@ export class EndlessEnv {
   private pendingRelease: number | null = null;
   /** splice_steps: the first mon picked on the DNA Splicers screen (live transferMode / transferCursor). */
   private spl: { phase: any; from: number } | null = null;
+  /** splice_unsplice: the fused member whose Unsplice confirm is open over the DNA Splicers screen. */
+  private uns: { phase: any; slot: number } | null = null;
   private step_ = 0;
   private forced = 0;
   private autoSteps = 0;
@@ -725,6 +731,12 @@ export class EndlessEnv {
     if (this.ren && this.scene.getPlayerParty()[this.ren.slot]) {
       return this.renameDecision(phase, mode === UiMode.PARTY ? h : null);
     }
+    if (this.uns && (this.uns.phase !== phase || !this.scene.getPlayerParty()[this.uns.slot]?.isFusion())) {
+      this.uns = null; // the splice screen it was opened from is gone
+    }
+    if (this.uns) {
+      return this.unspliceDecision(phase, mode === UiMode.PARTY ? h : null);
+    }
     if (name === "CommandPhase" && (mode === UiMode.COMMAND || mode === UiMode.FIGHT) && h.active) {
       return this.commandDecision(phase);
     }
@@ -940,6 +952,50 @@ export class EndlessEnv {
     if (this.has("pause_evo")) {
       this.pauseActions(p);
     }
+    if (this.has("splice_unsplice")) {
+      this.unspliceActions(p, phase);
+    }
+    return p;
+  }
+
+  /** `unsplice:s` for every fused member (SPLICE mode's UNSPLICE, after the common options), opening its confirm. */
+  private unspliceActions(p: Pending, phase: any): void {
+    this.scene.getPlayerParty().forEach((q, s) => {
+      if (!q.isFusion()) {
+        return;
+      }
+      this.add(p, { id: `unsplice:${s}`, label: `Unsplice ${monName(q)}`, data: { slot: s, species: q.species.speciesId, fusion: q.fusionSpecies?.speciesId } }, () => {
+        this.uns = { phase, slot: s };
+        return true;
+      });
+    });
+  }
+
+  /** processUnspliceOption's confirm over the DNA Splicers screen: Yes unfuses, No; both back to the same pick. */
+  private unspliceDecision(phase: any, h: AnyHandler | null): Pending {
+    const s = this.uns!.slot;
+    const q = this.scene.getPlayerParty()[s];
+    const fusionName = q.fusionSpecies?.name ?? "it";
+    const p = this.base(phase, "party", {
+      sub: "SPLICE",
+      prompt: `Do you really want to unsplice ${fusionName} from ${monName(q)}? ${fusionName} will be lost.`,
+      context: { stage: "unsplice", slot: s, ...(this.spl ? { from: this.spl.from } : {}) },
+    });
+    this.add(p, { id: "unsplice_yes", label: "Yes", data: { slot: s } }, () => {
+      this.uns = null;
+      void q.unfuse().then(() => {
+        try {
+          if (h?.partyUiMode != null) {
+            h.clearPartySlots?.();
+            h.populatePartySlots?.();
+          }
+        } catch {
+          /* UI only */
+        }
+      });
+      return true;
+    });
+    this.add(p, { id: "unsplice_no", label: "No", data: { slot: s } }, () => ((this.uns = null), true));
     return p;
   }
 
@@ -1639,7 +1695,8 @@ export class EndlessEnv {
         cancel();
         return p;
     }
-    if (p.apply.length === 0) {
+    const picks = p.apply.length;
+    if (picks === 0) {
       cancel();
     }
     if (this.has("rename_party") && RENAME_MODES.has(mode)) {
@@ -1650,6 +1707,9 @@ export class EndlessEnv {
     }
     if (this.has("pause_evo") && (RENAME_MODES.has(mode) || RENAME_MORE_MODES.has(mode))) {
       this.pauseActions(p);
+    }
+    if (this.has("splice_unsplice") && mode === PartyUiMode.SPLICE && picks > 0) {
+      this.unspliceActions(p, phase);
     }
     this.slotTexts(p, h, mode);
     return p;
