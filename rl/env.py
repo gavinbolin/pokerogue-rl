@@ -93,8 +93,10 @@ def party_hp_frac(obs: dict) -> float:
 # pause_evo (pass 6, Pause Evolution outside Check Team) is left out the same way as Check Team's own Pause Evolution
 # until Gavin decides otherwise. release_steps / splice_steps (pass 7) split the full-party release and DNA Splicers
 # picks into the live multi-step screens with Cancel; training keeps the one-pick forms (same outcomes, no Cancel
-# loops, same action meaning as the trained models). Human play (Play.bat) keeps every feature. pass_baton stays on.
-TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps")
+# loops, same action meaning as the trained models). splice_unsplice (pass 8, Unsplice on the DNA Splicers screen) is
+# left out like Check Team's Unsplice: an optional undo that only throws a fusion away and lands in the overflow slots.
+# Human play (Play.bat) keeps every feature. pass_baton stays on.
+TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice")
 
 
 def parse_feature_list(s: str | None):
