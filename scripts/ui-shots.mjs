@@ -4,7 +4,7 @@
  *   node scripts/ui-shots.mjs [--url http://127.0.0.1:8765/] [--out runs/ui-shots] [--port 9339] [--seed 2024]
  * Sections 1-8 (pass 1-4 screens) reset with style "set" so their shots stay as before; section 9 uses the live default (switch).
  * Sections 1-9 use the pass-5 feature list (P5_FEATURES), section 10 (pass 6) the pass-6 list (P6_FEATURES);
- * section 11 (pass 7) uses every feature.
+ * section 11 (pass 7) the pass-7 list (P7_FEATURES); section 12 (pass 8) uses every feature.
  * Drives the API to set up states (reset, steps), reloads the page, and presses keys for menus.
  * Leaves no browser running and deletes its temp profile.
  */
@@ -116,6 +116,8 @@ try {
   const P5_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party"];
   // section 10 (pass 6) keeps its own list so release_steps / splice_steps (pass 7) do not change its screens
   const P6_FEATURES = [...P5_FEATURES, "rename_more", "pause_evo"];
+  // section 11 (pass 7) keeps its list so splice_unsplice (pass 8) does not change its screens
+  const P7_FEATURES = [...P6_FEATURES, "release_steps", "splice_steps"];
   const pickCmd = d => (d.kind === "command" ? Math.max(0, d.actions.findIndex(a => a.id.startsWith("move:"))) : d.kind === "reward" ? d.actions.findIndex(a => a.id === "skip") : d.kind === "catch_full" ? d.actions.length - 1 : 0);
 
   // 1. battle + fight menu
@@ -573,7 +575,7 @@ try {
     console.log(`(no ${src}; splice shot skipped)`);
   }
   // 11. Pass 7: the full-party catch as live (release_steps) and DNA Splicers in two picks (splice_steps).
-  r = await api("reset", { seed: "p7-rel", policy: "human", style: "set", log: false, team: [1, 4, 7, 10, 13, 16] });
+  r = await api("reset", { seed: "p7-rel", policy: "human", features: P7_FEATURES, style: "set", log: false, team: [1, 4, 7, 10, 13, 16] });
   r = await stepUntil(r, d => d.kind === "command", pickCmd);
   if (r.decision) {
     r = await api("debug_give", { items: [{ name: "MASTER_BALL" }] });
@@ -602,7 +604,7 @@ try {
   }
   if (fs.existsSync(src)) {
     const recs = fs.readFileSync(src, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
-    r = await api("reset", { seed: recs[0].seed, policy: "human", log: false, style: recs[0].battleStyle });
+    r = await api("reset", { seed: recs[0].seed, policy: "human", features: P7_FEATURES, log: false, style: recs[0].battleStyle });
     for (const rec of recs) {
       if (rec.t !== "d" || !r.decision) {
         continue;
@@ -640,6 +642,66 @@ try {
       await key("x");
     } else {
       console.log("(two-step splice screen not reached)");
+    }
+    if (r.decision) {
+      await api("abandon");
+    }
+  }
+  // 12. Pass 8: Unsplice on the DNA Splicers screen (splice_unsplice) and the UI-only Summary in the option menus.
+  if (fs.existsSync(src)) {
+    const recs = fs.readFileSync(src, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
+    r = await api("reset", { seed: recs[0].seed, policy: "human", log: false, style: recs[0].battleStyle });
+    let dna = null;
+    for (const rec of recs) {
+      if (rec.t !== "d" || !r.decision) {
+        continue;
+      }
+      dna = rec.actions.find(a => /DNA Splicers/.test(a.label));
+      if (dna) {
+        break;
+      }
+      let i = find(rec.action);
+      const rel = /^release:(\d)$/.exec(rec.action);
+      if (i < 0 && rel && find("release_open") >= 0) {
+        r = await api("step", { index: find("release_open") });
+        i = find(`slot:${rel[1]}`);
+      }
+      if (i < 0) {
+        break;
+      }
+      r = await api("step", { index: i });
+    }
+    if (dna) {
+      r = await api("debug_give", { items: [{ name: "FUSE", slot: 2, into: 3 }] }); // a spliced member (unlogged run)
+      r = await api("step", { index: find(dna.id) });
+    }
+    const fused = (r.decision?.obs?.party ?? []).findIndex(q => q.fused);
+    if (r.decision?.sub === "SPLICE" && fused >= 0 && find(`unsplice:${fused}`) >= 0) {
+      await load();
+      for (let k = 0; k < fused; k++) {
+        await key(k === 0 ? "ArrowRight" : "ArrowDown");
+      }
+      await key("z");
+      await shot("18-splice-unsplice-menu"); // (Apply) / Summary / Rename / Pause Evolution / Unsplice
+      if (find(`splice_from:${fused}`) >= 0) {
+        await key("ArrowDown"); // Summary comes after the screen's own option
+      }
+      await key("z");
+      await shot("18-summary-profile"); // UI-only Summary: Profile / Stats / Moves pages
+      await key("ArrowRight");
+      await shot("18-summary-stats");
+      await key("ArrowRight");
+      await shot("18-summary-moves");
+      await key("x");
+      await key("x");
+      r = await api("step", { index: find(`unsplice:${fused}`) });
+      await load();
+      await shot("18-unsplice-confirm"); // "Do you really want to unsplice ...?" Yes / No
+      r = await api("step", { index: find("unsplice_yes") });
+      await load();
+      await shot("18-unspliced"); // back on the same splice pick, unfused
+    } else {
+      console.log("(unsplice on the splice screen not reached)");
     }
     if (r.decision) {
       await api("abandon");
