@@ -146,7 +146,8 @@ legal action is applied automatically and counted as `forced`. If the game ever 
 | `learn_move` / `stop_teaching` | after `keep`: "Stop trying to teach X?" | `stop` (Yes: not learned), `retry` (No: back to the question above) |
 | `catch_full` | caught a mon with a full party | `release:slot`, `keep_party`; with `release_steps` live's Yes / No: `release_open` (Yes) / `keep_party` (No) |
 | `party` / `RELEASE` | `release_steps`, after `release_open` | `slot:s` (release it; the caught mon takes its place), `cancel` (back to the Yes / No prompt, as live's promptRelease), then `rename:s` / `pause_evo:s` |
-| `party` / `SPLICE` | DNA Splicers target; without `splice_steps` one pick | `splice:i+j`, `cancel`; with `splice_steps` `context.stage` = `from` → `into` (`context.from`): `splice_from:s` (Apply) / `cancel` (back to the rewards, Splicers still offered), then `splice:from+j` (Splice) / `back` (to the first pick); `rename:s` / `pause_evo:s` last on both |
+| `party` / `SPLICE` | DNA Splicers target; without `splice_steps` one pick | `splice:i+j`, `cancel`; with `splice_steps` `context.stage` = `from` → `into` (`context.from`): `splice_from:s` (Apply) / `cancel` (back to the rewards, Splicers still offered), then `splice:from+j` (Splice) / `back` (to the first pick); `rename:s` / `pause_evo:s`, then `unsplice:s` (splice_unsplice, fused members) last on both, and on the folded screen |
+| `party` / `SPLICE` / `unsplice` | splice_unsplice, after `unsplice:s`: "Do you really want to unsplice X from Y? X will be lost." (`context.slot`, and `context.from` on the second pick) | `unsplice_yes` (unfuse) / `unsplice_no`; both back to the same splice screen and pick, as live |
 | `biome` / `option` | biome choice, other yes/no prompts | `opt:i` (informational options like "check summary" are hidden) |
 
 Typical legal-action counts (200 random runs): command 7.6 on average (2–12), reward 4.3, target 2.8,
@@ -220,7 +221,9 @@ evolve, on every screen above plus the command menu's switch screen: toggles `pa
 `check_evo` and stays on the same screen; a paused mon skips its EvolutionPhase), `release_steps` (pass 7: the
 full-party catch as live, "Yes" / "No" then the RELEASE party screen with Cancel back to the prompt, instead of the
 folded `release:s`) and `splice_steps` (pass 7: DNA Splicers as live, pick a mon and Apply, then pick the partner and
-Splice, with Cancel / back at each step; the final id is still `splice:i+j`, so the RL slots 169–204 are unchanged). Each feature only appends actions at the end of a
+Splice, with Cancel / back at each step; the final id is still `splice:i+j`, so the RL slots 169–204 are unchanged) and
+`splice_unsplice` (pass 8: live SPLICE mode's Unsplice for a fused member, after the common options on both picks and
+the folded screen: `unsplice:s`, then a Yes / No confirm back to the same pick). Each feature only appends actions at the end of a
 list, so a log keeps its indexes under the features it recorded. New runs use all of them and list them in the `start` record (`features`). A run whose
 `start` has no `features` is replayed without them, so its old decision sequence is reproduced exactly; when
 such a run is resumed, the server switches it to all features at that point and writes them into the `resume`
@@ -365,7 +368,8 @@ SWITCH-style "Will you switch?" prompt, a TM target screen when one comes up), p
 Evolution in the switch menu, Revival Blessing screen and menu, transfer target menu, DNA Splicers menu (follows
 `runs/stress_pass5` seed 1017 to its Splicers offer; skipped if that log is missing); run with the pass-6 feature
 list), pass 7 (`17-*`: the full-party catch Yes / No, the RELEASE party screen and its menu, and the two DNA Splicers
-picks with their menus), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
+picks with their menus; run with the pass-7 feature list), pass 8 (`18-*`: Unsplice in the DNA Splicers option menu,
+the Summary pages, the unsplice confirm and the screen after it; a debug fusion on the seed-1017 path), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
 
 ## Server API (for scripts and the future Python Gym env)
 
@@ -526,11 +530,12 @@ Stop-Train.bat                                         # ask every running train
 
 - **Features in training:** training and eval envs (`rl.env.PokeRogueEnv`, so `rl.ppo`, `rl.evaluate`, `rl.bc`
   eval, `rl.action_stats`, `rl.throughput`) ask the server for every live-UI feature except `check_team`, `rename`, `rename_party`,
-  `rename_more`, `pause_evo`, `release_steps` and `splice_steps` (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and
+  `rename_more`, `pause_evo`, `release_steps`, `splice_steps` and `splice_unsplice` (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and
   release mons, and bots can't type a name. `pause_evo` (pass 6) is left out like Check Team's own Pause Evolution
   until Gavin decides otherwise (it is a real choice, but a free toggle a random / early policy can loop on).
   `release_steps` and `splice_steps` (pass 7) are left out because the folded `release:s` / `splice:i+j` picks reach
-  the same outcomes in one step, with no Cancel loop to wander in, and keep those decisions' meaning for trained models. `pass_baton` stays on (a real battle choice). `train.log` prints the resolved list (`[sim] features: ...`);
+  the same outcomes in one step, with no Cancel loop to wander in, and keep those decisions' meaning for trained models.
+  `splice_unsplice` (pass 8) is left out like Check Team's Unsplice (an optional undo that only throws a fusion away). `pass_baton` stays on (a real battle choice). `train.log` prints the resolved list (`[sim] features: ...`);
   `--exclude-features none` turns everything on, or give another comma list. Play.bat / human recording keeps all
   features. The 213-slot action layout and 2071-dim observation are unchanged.
 - **Model:** `MaskedPolicy` (2×256 MLP + LayerNorm, dropout 0) with its policy head over the 213 slots and its value
@@ -580,15 +585,15 @@ should therefore become exactly the live UI's. Gaps on `v1.12.2.8`, with rough e
 log format and the play UI (not implemented yet; Tera, Lock Rarities, item Discard, Check Team, Rename in Check
 Team and the Send Out / Pass Baton options, Rename on every party screen that has it, Pause Evolution on the
 switch / item-target / Revival Blessing / splice / transfer / release screens, splice and full-party release as live
-steps, Able / Not able labels and the fixed
+steps, Unsplice on the splice screen, a UI-only Summary, Able / Not able labels and the fixed
 live-default settings profile are done):
 
 | Gap | What the live game has | Effort |
 |---|---|---|
-| Summary / Pokédex | Informational screens from battle and Check Team | ~0.5 day UI only; no game effect, so no actions |
-| Unsplice on the splice screen | Live DNA Splicers' party screen also offers Unsplice on a fused mon | small; only via Check Team today |
+| Pokédex page | Live addCommonOptions also has Pokédex (the species' dex page). The play UI now has Summary (pass 8: UI only, Profile / Stats / Moves from the shown observation, in the party and Check Team option menus; no action, not logged) but no Pokédex: the observation has no dex data | ~0.5 day UI only, needs species dex data sent for the UI (not the observation) |
+| Cross-run state leak | One sim server session can carry state from one run into the next: replaying `runs/stress_pass4` seed 1099 and then seed 1101 on one server makes 1101 diverge at step 59 (a ball throw), while 1101 alone replays exactly; the server stays that way afterwards. Not the dex count (same with `SIM_TEST_DEX_COUNT=0`). Replay checks therefore run in fresh-server batches | needs investigation; proposed fix (full scene / save reset per `reset`) waits on Gavin |
 | Release message RNG | Live `doRelease` picks its goodbye line with `randInt(128)`, one RNG call the sim's release skips (both folded and `release_steps`) | tiny, but shifts the RNG of later turns, so it would change replays of runs with a release; waits on Gavin |
-| Overflow room | Command menu with Baton + Rename + Pause Evolution can list up to 17 extra ids against 8 overflow slots (205-212); extras are dropped from the RL mask. Training has Rename / Pause off, so this only touches BC from human (all-feature) logs, where `rl.data` skips a chosen action that has no slot. 200-seed random stress with all features (pass 7, `runs/stress_pass7`): 4.9k of 62.5k chosen actions unmapped, all `pause_evo` (80 of them on the new RELEASE screen); the new `release_open` / `splice_from` / RELEASE `slot` / `cancel` ids always map. Training feature set (60 random episodes): 0 legal actions without a slot | needs a layout decision (not changed) |
+| Overflow room | Command menu with Baton + Rename + Pause Evolution can list up to 17 extra ids against 8 overflow slots (205-212); extras are dropped from the RL mask. Training has Rename / Pause off, so this only touches BC from human (all-feature) logs, where `rl.data` skips a chosen action that has no slot. 200-seed random stress with all features (pass 7, `runs/stress_pass7`): 4.9k of 62.5k chosen actions unmapped, all `pause_evo` (80 of them on the new RELEASE screen); the new `release_open` / `splice_from` / RELEASE `slot` / `cancel` ids always map. Training feature set (60 random episodes): 0 legal actions without a slot. Pass 8 (`runs/stress_pass8`): the same 4.9k of 62.5k (random play never opened Splicers with a fused member); `unsplice:s` also uses the overflow, so on a splice screen with Rename + Pause Evolution it is dropped first (e.g. 5 Rename + 4 Pause + 1 Unsplice = 10 ids for 8 slots); with only splice_unsplice on it fits | needs a layout decision (not changed) |
 | Starter select | Real starter screen with the account's unlocks: ability, nature, form, gender, shiny/variant, passive, egg moves, candy cost reductions | ~1–2 days to model starter config; the live account decides what is legal |
 | Browser adapter itself | Read on-screen state and press keys with animation timing | separate project, ~3–5 days |
 
