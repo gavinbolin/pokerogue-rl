@@ -798,7 +798,11 @@ class PartyScreen extends Screen {
         if (acts.length === 1 && !o.menu) {
           choose(acts[0]);
         } else {
-          push(new ListScreen(d, acts, o.menu ? "Do what with this Pokémon?" : `${p.nickname ?? p.name}:`, true, o.menu ?? (a => a.label.replace(`${p.name}: `, ""))));
+          const m = new ListScreen(d, acts, o.menu ? "Do what with this Pokémon?" : `${p.nickname ?? p.name}:`, true, o.menu ?? (a => a.label.replace(`${p.name}: `, "")));
+          if (o.menu) {
+            addSummary(m, p); // live addCommonOptions: Summary after the screen's own option (UI only, no action)
+          }
+          push(m);
         }
       },
     }));
@@ -954,8 +958,12 @@ class ListScreen extends Screen {
   }
 }
 
-/** addCommonOptions entries shown in a party option menu: Rename (rename_party / rename_more), Pause / Unpause Evolution (pause_evo). */
+/** addCommonOptions entries shown in a party option menu: Rename (rename_party / rename_more), Pause / Unpause Evolution (pause_evo),
+ * and Unsplice on the DNA Splicers screen (splice_unsplice). */
 function commonOption(a) {
+  if (a.id.startsWith("unsplice:")) {
+    return "Unsplice";
+  }
   if (a.id.startsWith("rename:")) {
     return "Rename";
   }
@@ -964,7 +972,61 @@ function commonOption(a) {
   }
   return null;
 }
-const hasCommon = d => d.actions.some(a => /^(rename|pause_evo):/.test(a.id));
+const hasCommon = d => d.actions.some(a => /^(rename|pause_evo|unsplice):/.test(a.id));
+
+const NATURES = ["Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed", "Impish", "Lax", "Timid", "Hasty", "Serious", "Jolly", "Naive", "Modest", "Mild", "Quiet", "Bashful", "Rash", "Calm", "Gentle", "Sassy", "Careful", "Quirky"];
+
+/**
+ * Summary (live SummaryUiHandler, pages Profile / Stats / Moves; Left / Right turn the page, X / Z close). UI only: it reads
+ * the shown observation, sends nothing to the sim and is not logged, so it has no action id and no RL slot.
+ */
+class SummaryScreen extends Screen {
+  constructor(mon) {
+    super();
+    this.mon = mon;
+    this.page = 0;
+    this.items = [{ label: "", act: () => pop() }];
+    this.back = true;
+  }
+  nav(dx) {
+    if (dx) {
+      this.page = (this.page + dx + 3) % 3;
+    }
+  }
+  render() {
+    const p = this.mon;
+    const title = ["Profile", "Stats", "Moves"][this.page];
+    const rows = [];
+    if (this.page === 0) {
+      rows.push(`${p.nickname ?? p.name}${p.nickname ? ` (${p.name})` : ""}  Lv${p.level}${p.fused ? "  (spliced)" : ""}`);
+      rows.push(`Type: ${(p.types ?? []).join(" / ")}${p.teraType ? `   Tera: ${p.teraType}` : ""}`);
+      rows.push(`Ability: ${p.ability ?? ""}`);
+      rows.push(`Nature: ${NATURES[p.nature] ?? "?"}`);
+      rows.push(`HP ${p.hp}/${p.maxHp}${p.status ? `   ${p.status}` : ""}${p.evoPaused ? "   evolution paused" : ""}`);
+      rows.push(`Held: ${(p.items ?? []).map(i => `${i.name}${i.count > 1 ? ` x${i.count}` : ""}`).join(", ") || "none"}`);
+    } else if (this.page === 1) {
+      ["HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"].forEach((n, i) => rows.push(`${n.padEnd(8)} ${p.stats?.[i] ?? "?"}`));
+    } else {
+      (p.moves ?? []).forEach(m => rows.push(`${m.name}  ${m.type ?? ""}  PP ${m.pp}/${m.ppMax}  Pow ${m.power > 0 ? m.power : "-"}  Acc ${m.accuracy > 0 ? m.accuracy : "-"}`));
+    }
+    return (
+      `<div class="overlay party"></div>` +
+      win(8, 8, 304, 150) +
+      `<div class="txt" style="left:18px;top:14px">${esc(title)}</div><div class="txt smalltxt" style="left:220px;top:16px">◀ ${this.page + 1}/3 ▶</div>` +
+      rows.map((r, k) => `<div class="txt smalltxt" style="left:18px;top:${34 + k * 14}px">${esc(r)}</div>`).join("") +
+      msgBox("Summary: ◀ ▶ page, X close")
+    );
+  }
+}
+
+/** Put "Summary" into a party option menu where live addCommonOptions has it: after the screen's own option, else first. */
+function addSummary(menu, mon) {
+  if (!mon) {
+    return;
+  }
+  const at = menu.items.length && !/^(Rename|Pause Evolution|Unpause Evolution|Unsplice|Cancel)$/.test(menu.items[0].label) ? 1 : 0;
+  menu.items.splice(at, 0, { label: "Summary", act: () => push(new SummaryScreen(mon)) });
+}
 
 /** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
 function switchOption(a) {
@@ -988,7 +1050,7 @@ function spliceScreen(d) {
   const from = d.context.from;
   const name = from != null ? (shown?.obs ?? d.obs)?.party?.[from] : null;
   return new PartyScreen(d, {
-    filter: a => /^(splice_from|splice|rename|pause_evo):/.test(a.id),
+    filter: a => /^(splice_from|splice|rename|pause_evo|unsplice):/.test(a.id),
     cancelId: first ? "cancel" : "back",
     cancelLabel: first ? "Cancel" : "Back",
     prompt: first ? "Splice which Pokémon?" : `Splice ${name?.nickname ?? name?.name ?? "it"} with which Pokémon?`,
@@ -1104,6 +1166,10 @@ function checkScreen(d) {
     const s = new TransferListScreen(d, opts, d.prompt);
     if (s.items.length && s.items[s.items.length - 1].label === "Back") {
       s.items[s.items.length - 1].label = "Cancel";
+    }
+    const mon = (shown?.obs ?? d.obs)?.party?.[d.context?.slot];
+    if (mon) {
+      s.items.unshift({ label: "Summary", act: () => push(new SummaryScreen(mon)) }); // UI only, as live's first option
     }
     return s;
   }
@@ -1342,6 +1408,14 @@ function rootScreen(d) {
       }
       if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
         return transferScreen(d);
+      }
+      if (d.sub === "SPLICE" && d.context?.stage === "unsplice") {
+        // splice_unsplice: live "Do you really want to unsplice ...?" Yes / No, back to the same splice screen
+        const yes = findAction(d, "unsplice_yes");
+        const no = findAction(d, "unsplice_no");
+        const s = new TransferListScreen(d, [yes, no].filter(i => i >= 0), d.prompt);
+        s.back = () => choose(no);
+        return s;
       }
       if (d.sub === "SPLICE" && d.context?.stage) {
         return spliceScreen(d); // splice_steps: Apply on the first mon, then Splice on the partner
