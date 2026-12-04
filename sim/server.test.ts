@@ -39,6 +39,7 @@ import Phaser from "phaser";
 import { afterAll, beforeAll, it } from "vitest";
 import { ALL_FEATURES, type Decision, type EndInfo, EndlessEnv, isDecision, SETTINGS_PROFILE } from "./env.ts";
 import { decisionRecord, RunLog } from "./log.ts";
+import { dexEntry } from "./dex.ts";
 import { drawTeam } from "./team.ts";
 import { visualize } from "./visual.ts";
 
@@ -528,6 +529,26 @@ async function handle(req: Record<string, any>): Promise<Record<string, unknown>
       }
       run = null;
       return { abandoned: r?.runId ?? null };
+    }
+
+    case "dex": {
+      // Pokédex page (UI only): species data for the play UI; reads no run state but the shown mon's form, logs nothing
+      const sid = Number(req.species);
+      if (!Number.isInteger(sid) || sid <= 0) {
+        fail("bad species");
+      }
+      let form = Number.isInteger(Number(req.formIndex)) ? Number(req.formIndex) : 0;
+      if (req.formIndex == null && req.monId != null && run?.env) {
+        const mon = (run.env.sceneRef as any)?.getPlayerParty?.().find((q: any) => q.id === Number(req.monId));
+        if (mon && mon.species?.speciesId === sid) {
+          form = mon.formIndex ?? 0;
+        }
+      }
+      try {
+        return { dex: dexEntry(sid, form) };
+      } catch (e) {
+        return fail(String((e as Error).message));
+      }
     }
 
     case "shutdown":
