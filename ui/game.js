@@ -1019,13 +1019,161 @@ class SummaryScreen extends Screen {
   }
 }
 
-/** Put "Summary" into a party option menu where live addCommonOptions has it: after the screen's own option, else first. */
+/** Pokédex page menu (live PokedexPageUiHandler MenuOptions, with each option's description). */
+const DEX_MENU = [
+  ["Base Stats", "Show its base stats."],
+  ["Abilities", "Show its unlocked abilities and passive."],
+  ["Level Moves", "Show moves it can learn by leveling up."],
+  ["Egg Moves", "Show its unlocked Egg moves."],
+  ["TM Moves", "Show moves it can learn from a TM."],
+  ["Biomes", "Show locations where it can be found."],
+  ["Natures", "Show its unlocked natures."],
+  ["Ribbons", "Show its ribbons."],
+  ["Evolutions", "Show its evolutions and battle forms."],
+];
+
+/**
+ * Pokédex page (live party option "Pokédex" -> PokedexPageUiHandler for the mon's species and form). UI only: species data
+ * comes from the server's "dex" command (not the observation), nothing is sent to the sim as a step and nothing is logged.
+ * Natures and Ribbons are account data (unlocked natures, ribbons) that the offline sim has no copy of.
+ */
+class DexScreen extends Screen {
+  constructor(mon) {
+    super();
+    this.mon = mon;
+    this.back = true;
+    this.dex = null;
+    this.err = null;
+    this.note = null;
+    this.items = DEX_MENU.map(([label, desc], i) => ({ label, desc, act: () => this.open(i) }));
+    api("dex", { species: mon.species, monId: mon.id })
+      .then(
+        o => {
+          this.dex = o.dex;
+        },
+        e => {
+          this.err = e.message;
+        },
+      )
+      .finally(() => {
+        if (topScreen() === this) {
+          renderUi();
+        }
+      });
+  }
+  nav(dx, dy) {
+    this.note = null;
+    super.nav(0, dy || dx);
+  }
+  open(i) {
+    const x = this.dex;
+    if (!x) {
+      return;
+    }
+    const row = (label, info = "", enabled = true) => ({ label, info, enabled });
+    let rows = [];
+    let empty = "";
+    if (i === 0) {
+      rows = ["HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"].map((n, k) => row(`${n.padEnd(8)} ${x.baseStats[k]}`)).concat(row(`Total    ${x.baseTotal}`));
+    } else if (i === 1) {
+      rows = x.abilities.map(a => row(a.name, a.description));
+      if (x.hidden) {
+        rows.push(row("Hidden:", "", false), row(x.hidden.name, x.hidden.description));
+      }
+      if (x.passive) {
+        rows.push(row("Passive:", "", false), row(x.passive.name, x.passive.description));
+      }
+    } else if (i === 2) {
+      const how = l => (l === 0 ? "This move is learnt right after evolving." : l < 0 ? "This move can be recalled with a Memory Mushroom." : "This move is learnt by leveling up.");
+      rows = x.levelMoves.map(m => row(`${(m.level > 0 ? String(m.level) : "").padStart(3, "\u2007")} ${m.name}`, `${m.info}. ${how(m.level)}`));
+    } else if (i === 3) {
+      rows = x.eggMoves.map(m => row(m.name, m.info));
+      empty = "No Egg Moves are available for this Pokémon.";
+    } else if (i === 4) {
+      rows = x.tmMoves.map(m => row(m.name, m.info));
+      empty = "This Pokémon can’t learn any TM.";
+    } else if (i === 5) {
+      rows = x.biomes.map(b => row(b));
+      empty = "This Pokémon is not found in the wild.";
+    } else if (i === 6 || i === 7) {
+      this.note = `${DEX_MENU[i][0]} are account data (not in the offline sim).`;
+      renderUi();
+      return;
+    } else {
+      if (x.prevolutions.length) {
+        rows.push(row("Prevolutions:", "", false), ...x.prevolutions.map(e => row(e.name, e.description)));
+      }
+      if (x.evolutions.length) {
+        rows.push(row("Evolutions:", "", false), ...x.evolutions.map(e => row(e.name, e.description)));
+      }
+      if (x.forms.length) {
+        rows.push(row("Forms:", "", false), ...x.forms.map(f => row(f)));
+      }
+      empty = "This Pokémon has no evolutions or battle forms.";
+    }
+    if (!rows.length) {
+      this.note = empty; // live: showText + error sound, the page stays open
+      renderUi();
+      return;
+    }
+    push(new DexListScreen(DEX_MENU[i][0], rows, this));
+  }
+  header() {
+    const x = this.dex;
+    if (!x) {
+      return [this.err ? `Pokédex: ${this.err}` : "Loading…"];
+    }
+    return [
+      `No. ${x.dexNo}  ${x.name}${x.formName && x.formName !== x.name ? ` (${x.formName})` : ""}`,
+      `${x.types.join(" / ")}${x.category ? `   ${x.category}` : ""}`,
+      `Height: ${x.height} m   Weight: ${x.weight} kg`,
+      `Growth Rate: ${x.growthRate}`,
+    ];
+  }
+  body() {
+    const mx = 206;
+    return (
+      `<div class="overlay party"></div>` +
+      win(8, 6, 192, this.items.length * 12 + 10) +
+      this.header()
+        .map((r, k) => `<div class="txt smalltxt" style="left:16px;top:${13 + k * 14}px">${esc(r)}</div>`)
+        .join("") +
+      win(mx, 6, 106, this.items.length * 12 + 10) + // live menu lineSpacing 12
+      this.items.map((m, k) => `<div class="txt item" data-i="${k}" style="left:${mx + 18}px;top:${11 + k * 12}px">${esc(m.label)}</div>`).join("") +
+      cursorAt(mx + 9, 12 + this.cursor * 12)
+    );
+  }
+  render() {
+    return this.body() + dexMsg(this.note ?? this.items[this.cursor]?.desc ?? "");
+  }
+}
+
+/** Message box; long texts (ability descriptions) in the small font so they fit its two lines. */
+const dexMsg = t => (t.length > 80 ? `<div class="msgbox"></div><div class="txt msgtext smalltxt" style="width:296px">${esc(t)}</div>` : msgBox(t));
+
+/** A Pokédex page option list (live option select over the page): hovered row's info in the message box, X closes. */
+class DexListScreen extends ListScreen {
+  constructor(title, rows, page) {
+    super({ actions: [] }, [], title, false);
+    this.page = page;
+    this.back = true;
+    this.items = rows.map(r => ({ ...r, act: () => {} }));
+    this.items.push({ label: "Cancel", info: "", act: () => pop() });
+    this.noMsg = true;
+  }
+  render() {
+    const it = this.items[this.cursor];
+    return this.page.body() + super.render() + dexMsg(it?.info || this.title); // the list opens over the page, as live
+  }
+}
+
+/** Put "Summary" and "Pokédex" into a party option menu where live addCommonOptions has it: after the screen's own option, else first. */
 function addSummary(menu, mon) {
   if (!mon) {
     return;
   }
   const at = menu.items.length && !/^(Rename|Pause Evolution|Unpause Evolution|Unsplice|Cancel)$/.test(menu.items[0].label) ? 1 : 0;
-  menu.items.splice(at, 0, { label: "Summary", act: () => push(new SummaryScreen(mon)) });
+  menu.items.splice(at, 0, { label: "Summary", act: () => push(new SummaryScreen(mon)) }, { label: "Pokédex", act: () => push(new DexScreen(mon)) });
 }
 
 /** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
@@ -1170,6 +1318,8 @@ function checkScreen(d) {
     const mon = (shown?.obs ?? d.obs)?.party?.[d.context?.slot];
     if (mon) {
       s.items.unshift({ label: "Summary", act: () => push(new SummaryScreen(mon)) }); // UI only, as live's first option
+      const swap = s.items[1]?.label === "Swap" ? 2 : 1;
+      s.items.splice(swap, 0, { label: "Pokédex", act: () => push(new DexScreen(mon)) }); // UI only, live: after Swap
     }
     return s;
   }
