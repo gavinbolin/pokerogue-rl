@@ -4,7 +4,7 @@
  *   node scripts/ui-shots.mjs [--url http://127.0.0.1:8765/] [--out runs/ui-shots] [--port 9339] [--seed 2024]
  * Sections 1-8 (pass 1-4 screens) reset with style "set" so their shots stay as before; section 9 uses the live default (switch).
  * Sections 1-9 use the pass-5 feature list (P5_FEATURES), section 10 (pass 6) the pass-6 list (P6_FEATURES);
- * section 11 (pass 7) the pass-7 list (P7_FEATURES); section 12 (pass 8) uses every feature.
+ * section 11 (pass 7) the pass-7 list (P7_FEATURES); sections 12 (pass 8) and 13 (pass 9, Pokédex page) use every feature.
  * Drives the API to set up states (reset, steps), reloads the page, and presses keys for menus.
  * Leaves no browser running and deletes its temp profile.
  */
@@ -706,6 +706,56 @@ try {
     if (r.decision) {
       await api("abandon");
     }
+  }
+  // 13. Pass 9: the UI-only Pokédex page (live party option "Pokédex"), here from Check Team's option menu.
+  r = await api("reset", { seed: v.seed, policy: "human", log: false });
+  r = await stepUntil(r, d => d.actions.some(a => a.id === "check_team"), pickCmd);
+  if (r.decision && find("check_team") >= 0) {
+    r = await api("step", { index: find("check_team") });
+    r = await api("step", { index: find("check_mon:0") });
+    await load();
+    await shot("19-check-options"); // Summary / Swap / Pokédex / Rename ...
+    await key("ArrowDown");
+    await key("ArrowDown");
+    await key("z");
+    await sleep(800);
+    await shot("19-dex-page"); // header + Base Stats .. Evolutions menu
+    const open = async (downs, name) => {
+      for (let k = 0; k < downs; k++) {
+        await key("ArrowDown");
+      }
+      await key("z");
+      await shot(name);
+    };
+    await open(0, "19-dex-base-stats");
+    await key("x");
+    await open(1, "19-dex-abilities");
+    await key("x");
+    await open(1, "19-dex-level-moves");
+    await key("x");
+    await open(2, "19-dex-tm-moves");
+    await key("x");
+    await open(1, "19-dex-biomes");
+    await key("x");
+    await open(1, "19-dex-natures-note"); // account data: message only, page stays
+    await open(2, "19-dex-evolutions"); // this mon has none: message only, the page stays
+    await key("x");
+    await shot("19-dex-closed"); // back on the Check Team option menu
+    r = await api("step", { index: find("back") >= 0 ? find("back") : find("cancel") }); // back to the Check Team mon pick
+    r = await api("step", { index: find("check_mon:1") });
+    await load();
+    await key("ArrowDown");
+    await key("ArrowDown");
+    await key("z");
+    await sleep(800);
+    await key("ArrowUp"); // wraps to Evolutions
+    await key("z");
+    await shot("19-dex-evolutions-2"); // a mon with an evolution: Evolutions: + condition text
+    await key("x");
+    await key("x");
+    await api("abandon");
+  } else {
+    console.log("(check team not reached)");
   }
 } finally {
   try {
