@@ -197,7 +197,8 @@ Baton Pass move the switch-in option is Pass Baton. The Play UI opens that optio
 Cancel) when you pick a mon, as live. In `rl/actions.py` `baton:s` uses the overflow slots and
 `check_rename_ok` / `_cancel` the Yes / No slots (still 213); the encoder does not see nicknames.
 
-Not exposed yet: the summary / Pokédex / run-history screens (info only), and Rename from the other party
+Summary (pass 8) and the Pokédex page (pass 9) are in the Play UI as info-only screens (no action, not logged).
+Not exposed yet: the run-history screen (info only), and Rename from the other party
 screens (battle switch, item targets). See "Browser parity" below.
 
 `debug_give` (server only, `{items: [{name, count?, slot?, type?}]}` by `modifierTypes` key; `type` names a
@@ -369,7 +370,9 @@ Evolution in the switch menu, Revival Blessing screen and menu, transfer target 
 `runs/stress_pass5` seed 1017 to its Splicers offer; skipped if that log is missing); run with the pass-6 feature
 list), pass 7 (`17-*`: the full-party catch Yes / No, the RELEASE party screen and its menu, and the two DNA Splicers
 picks with their menus; run with the pass-7 feature list), pass 8 (`18-*`: Unsplice in the DNA Splicers option menu,
-the Summary pages, the unsplice confirm and the screen after it; a debug fusion on the seed-1017 path), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
+the Summary pages, the unsplice confirm and the screen after it; a debug fusion on the seed-1017 path), pass 9 (`19-*`:
+the Pokédex page from Check Team's option menu, its Base Stats / Abilities / Level Moves / TM Moves / Biomes / Evolutions
+lists, the Natures note and the empty Evolutions message), into `runs/ui-shots/`. It uses a throwaway headless Edge with its own temp profile and debug port 9339 (never 9222).
 
 ## Server API (for scripts and the future Python Gym env)
 
@@ -387,6 +390,7 @@ commands work as `POST /api` on the HTTP port.
 | `reset` | `seed?`, `team?` (species ids, ≤ 15 pts), `policy?` (default `agent`), `log?` (default on for `human`), `obs?` (default true), `maxWaves?`, `out?` (inside runs/), `features?` (live-UI feature list; default all; recorded in `start.features`) | first decision (+ `features` in effect) |
 | `step` | `index`, `expect?` (action id, rejects stale clicks), `thinkMs?`, `text?` (Rename's nickname; logged) | next decision or `end` |
 | `state` | | the current decision again |
+| `dex` | `species`, `formIndex?` or `monId?` (a party mon of the current run: its form) | Pokédex page data for the Play UI: dex no., name, form, types, category, height / weight, growth rate, base stats, abilities / hidden / passive, level / egg / TM moves, biomes, prevolutions / evolutions / battle forms. Plain species data, not in the observation, not logged, no run state or RNG touched |
 | `runs` / `review` / `resume` | `runId`, `policy?` | list, records without obs, replay-and-continue |
 | `detach` / `abandon` / `shutdown` | | pause (resumable) / end with cause `abandoned` / stop |
 
@@ -585,12 +589,12 @@ should therefore become exactly the live UI's. Gaps on `v1.12.2.8`, with rough e
 log format and the play UI (not implemented yet; Tera, Lock Rarities, item Discard, Check Team, Rename in Check
 Team and the Send Out / Pass Baton options, Rename on every party screen that has it, Pause Evolution on the
 switch / item-target / Revival Blessing / splice / transfer / release screens, splice and full-party release as live
-steps, Unsplice on the splice screen, a UI-only Summary, Able / Not able labels and the fixed
+steps, Unsplice on the splice screen, a UI-only Summary and Pokédex page, Able / Not able labels and the fixed
 live-default settings profile are done):
 
 | Gap | What the live game has | Effort |
 |---|---|---|
-| Pokédex page | Live addCommonOptions also has Pokédex (the species' dex page). The play UI now has Summary (pass 8: UI only, Profile / Stats / Moves from the shown observation, in the party and Check Team option menus; no action, not logged) but no Pokédex: the observation has no dex data | ~0.5 day UI only, needs species dex data sent for the UI (not the observation) |
+| Pokédex page: account parts | Pass 9 added the page (UI only, from the server's `dex` command, in the party and Check Team option menus after Summary / Swap as live). Not modelled: what comes from the live account (caught / unlocked colouring of abilities, egg moves and evolutions, the unlocked Natures list, Ribbons; those two options show a note), the sprite, shiny / form / gender cycling and candy upgrades | needs account data; the sim has none (same limit as starter select) |
 | Release message RNG | Live `doRelease` picks its goodbye line with `randInt(128)`, one RNG call the sim's release skips (both folded and `release_steps`) | tiny, but shifts the RNG of later turns, so it would change replays of runs with a release; waits on Gavin |
 | Overflow room | Command menu with Baton + Rename + Pause Evolution can list up to 17 extra ids against 8 overflow slots (205-212); extras are dropped from the RL mask. Training has Rename / Pause off, so this only touches BC from human (all-feature) logs, where `rl.data` skips a chosen action that has no slot. 200-seed random stress with all features (pass 7, `runs/stress_pass7`): 4.9k of 62.5k chosen actions unmapped, all `pause_evo` (80 of them on the new RELEASE screen); the new `release_open` / `splice_from` / RELEASE `slot` / `cancel` ids always map. Training feature set (60 random episodes): 0 legal actions without a slot. Pass 8 (`runs/stress_pass8`): the same 4.9k of 62.5k (random play never opened Splicers with a fused member); `unsplice:s` also uses the overflow, so on a splice screen with Rename + Pause Evolution it is dropped first (e.g. 5 Rename + 4 Pause + 1 Unsplice = 10 ids for 8 slots); with only splice_unsplice on it fits | needs a layout decision (not changed) |
 | Starter select | Real starter screen with the account's unlocks: ability, nature, form, gender, shiny/variant, passive, egg moves, candy cost reductions | ~1–2 days to model starter config; the live account decides what is legal |
