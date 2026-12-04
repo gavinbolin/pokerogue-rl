@@ -256,6 +256,25 @@ const INFO_LABELS = /^(summary|pok[eé]dex|check team)$/i;
 
 const originalStatsContainer = BattleInfo.prototype.getStatsValueContainer;
 
+
+/**
+ * VariableHealAttr.apply writes `this.healRatio` onto the shared allMoves attribute
+ * (Morning Sun, Synthesis, Moonlight, Shore Up, Swallow, Floral Healing's grassy variant).
+ * AI scoring later reads that value, so a prior run that used one of those moves can
+ * change later runs' enemy move choices (and then catch results) on the same server.
+ * Restore the constructor default at each reset; leave mid-run mutation in place so a
+ * run still matches a fresh-process run that has used the move the same way.
+ */
+function resetMoveAttrCaches(): void {
+  for (const move of allMoves) {
+    for (const attr of (move as any).attrs ?? []) {
+      if (attr?.constructor?.name === "VariableHealAttr") {
+        attr.healRatio = 1;
+      }
+    }
+  }
+}
+
 export class EndlessEnv {
   readonly team: Team;
   private game!: GameManager;
@@ -416,6 +435,7 @@ export class EndlessEnv {
     const t0 = Date.now();
     const seed = this.opts.seed;
     vi.restoreAllMocks();
+    resetMoveAttrCaches();
     if (PromptHandler.runInterval) {
       clearInterval(PromptHandler.runInterval);
       PromptHandler.runInterval = undefined;
