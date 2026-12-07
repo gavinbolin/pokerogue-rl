@@ -1321,6 +1321,11 @@ function checkScreen(d) {
       const swap = s.items[1]?.label === "Swap" ? 2 : 1;
       s.items.splice(swap, 0, { label: "Pokédex", act: () => push(new DexScreen(mon)) }); // UI only, live: after Swap
     }
+    // after a form item toggle live keeps this menu open with the cursor on that option
+    const at = d.context?.cursor ? s.items.findIndex(it => it.a?.id === d.context.cursor) : -1;
+    if (at >= 0) {
+      s.cursor = at;
+    }
     return s;
   }
   const yes = d.actions.findIndex(a => a.id.endsWith("_yes"));
