@@ -172,8 +172,12 @@ Check Team follows `PartyUiHandler` in CHECK mode during the reward phase: Swap 
 `swapPartyMembers` (only mons that `canSwitch`), Pause / Unpause Evolution flips `pauseEvolutions`, Unsplice
 confirms then `unfuse()`s, Release confirms then removes the mon and its held items (a mon on the field is
 refused, as live shows "You can't release a Pokémon that's in battle!"), and a form item toggle flips the
-modifier's `active` and runs `triggerPokemonFormChange(item trigger, modal)`, so the Mega / G-Max change plays
-before you are back on the team list. Rename follows `RenameFormUiHandler`: the Nickname field is prefilled with
+modifier's `active` and runs `triggerPokemonFormChange(item trigger, modal)`, so the Mega / G-Max change plays;
+then, as live (pass 10), you are back in the same mon's option menu, not the team list: the handler returns without
+`clearOptions` and the modal FormChangePhase's `revertMode` only repopulates the party slots. The decision has
+`context.cursor` = `check_form:i` (the Play UI puts its cursor there) and the menu is not rebuilt, so the item's label
+stays as shown before the toggle ("Deactivate X" after deactivating; `data.active` is the real state) until you
+leave the menu. No log in `runs/` had chosen `check_form` before this change, so no replay changed. Rename follows `RenameFormUiHandler`: the Nickname field is prefilled with
 the shown name, input is cut to 20 characters and trimmed, and the name is stored base64(UTF-8) in
 `pokemon.nickname` as live (an empty name clears it); battle text and the party screen then show it. The typed
 text travels in `step {index, text}` and is written to that `d` record as `text`, so resume replays it; a step
