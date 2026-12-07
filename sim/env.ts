@@ -292,7 +292,8 @@ export class EndlessEnv {
   /** an open Rename box from a party screen (rename_party): the phase it belongs to, the mon, the screen's mode */
   private ren: { phase: any; slot: number; sub: string } | null = null;
   /** Check Team screen state (party CHECK mode): picked mon and which menu / confirm is open. */
-  private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" | "rename" } = {};
+  /** Check Team state. formLabels / cursor: after a form item toggle the option menu stays open as live (see checkDecision). */
+  private chk: { slot?: number; stage?: "options" | "swap" | "release" | "unsplice" | "rename"; formLabels?: string[]; cursor?: string } = {};
   /** free text that came with the current step (Rename's nickname), or undefined */
   private stepText: string | undefined;
   private features_: Feature[];
@@ -1198,6 +1199,9 @@ export class EndlessEnv {
    * Effects are the handler's own: swapPartyMembers, pauseEvolutions toggle, unfuse, doRelease (minus the
    * goodbye text), modifier.active toggle + triggerPokemonFormChange(item trigger, modal). "cancel" (Done)
    * returns to the rewards.
+   * After a form item toggle live stays in the same mon's option menu (processActionButtonForOptions returns without
+   * clearOptions; the modal FormChangePhase is an overlay mode and revertMode only repopulates the party slots), with
+   * the cursor on that option and the menu not rebuilt, so its labels are the ones shown before the toggle.
    */
   private checkDecision(phase: any, h: AnyHandler): Pending {
     const scene = this.scene;
@@ -1233,7 +1237,7 @@ export class EndlessEnv {
               : stage === "release"
               ? `Do you really want to release ${monName(mon!)}?`
               : `Do you really want to unsplice ${mon!.fusionSpecies?.name ?? "it"} from ${mon!.species.name}? ${mon!.fusionSpecies?.name ?? "It"} will be lost.`;
-    const p = this.base(phase, "party", { sub: "CHECK", prompt, context: { stage, slot: c.slot, ...(stage === "rename" ? { name: monName(mon!) } : {}) } });
+    const p = this.base(phase, "party", { sub: "CHECK", prompt, context: { stage, slot: c.slot, ...(stage === "rename" ? { name: monName(mon!) } : {}), ...(stage === "options" && c.cursor ? { cursor: c.cursor } : {}) } });
     const refresh = () => {
       try {
         h.clearPartySlots?.();
@@ -1275,15 +1279,19 @@ export class EndlessEnv {
       if ((s >= scene.currentBattle.getBattlerCount() || !q.isAllowedInBattle()) && othersCanFight) {
         this.add(p, { id: "check_release", label: "Release" }, () => ((this.chk = { slot: s, stage: "release" }), true));
       }
+      const formLabel = (m: any) => `${m.active ? "Deactivate" : "Activate"} ${safeName(m)}`;
       forms(q).forEach((m, i) => {
-        this.add(p, { id: `check_form:${i}`, label: `${m.active ? "Deactivate" : "Activate"} ${safeName(m)}`, data: { item: safeName(m), active: !!m.active } }, () => {
+        // label as the open menu shows it: built before the first toggle (live does not rebuild it), else current
+        this.add(p, { id: `check_form:${i}`, label: c.formLabels?.[i] ?? formLabel(m), data: { item: safeName(m), active: !!m.active } }, () => {
           const cur = forms(q)[i];
           if (!cur) {
             return false;
           }
+          const shown = c.formLabels ?? forms(q).map(formLabel);
           cur.active = !cur.active;
           scene.triggerPokemonFormChange(q, SpeciesFormChangeItemTrigger, false, true);
-          this.chk = {};
+          // live: back in the same option menu, cursor on this option (not the team list)
+          this.chk = { slot: s, formLabels: shown, cursor: `check_form:${i}` };
           return true;
         });
       });
