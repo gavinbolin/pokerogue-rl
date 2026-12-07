@@ -336,9 +336,10 @@ try {
     };
     await go("check_team", "13-check-team");
     await go("check_mon:0", "13-check-options-mega"); // Swap / Deactivate Sablenite / Cancel
-    await go("check_form:0", "13-check-mega-reverted"); // modal form change back, on the team list
-    await go("check_mon:0");
-    await go("check_form:0", "13-check-mega-again"); // Activate: Mega Sableye again
+    // as live (pass 10) a toggle leaves this option menu open, cursor on the item, label as shown before the toggle
+    await go("check_form:0", "13-check-mega-reverted"); // modal form change back; still "Deactivate Sablenite"
+    await go("check_form:0", "13-check-mega-again"); // Mega Sableye again, same menu
+    await go("back");
     await go("check_mon:2", "13-check-options-fused"); // Swap / Pause Evolution / Unsplice / Release / Cancel
     await go("check_evo");
     await go("check_mon:2");
