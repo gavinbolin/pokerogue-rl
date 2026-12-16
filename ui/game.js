@@ -1538,7 +1538,7 @@ class EndScreen extends Screen {
       <div class="big">${e.cause === "wipe" ? "Game Over" : esc(e.cause)}</div>
       <div>Reached wave ${e.wave} · cleared ${e.wavesCleared}</div>
       <div>${e.decisions} decisions</div>
-      <div class="item" data-i="0">▶ New run (Z)</div></div></div>`;
+      <div class="item" data-i="0">▶ New run ${inputMode === "pad" ? '<span class="pad a">A</span>' : "(Z)"}</div></div></div>`;
   }
 }
 
@@ -1660,10 +1660,51 @@ function openAllActions() {
 
 // ------------------------------------------------------------------ input
 
+// Shared by keyboard and gamepad: every gamepad button ends up in one of these, so both send the same steps.
+function uiNav(dx, dy) {
+  const s = topScreen();
+  if (msgActive || !s || busy) {
+    return;
+  }
+  s.nav(dx, dy);
+  renderUi();
+}
+function uiConfirm() {
+  if (msgActive) {
+    nextMessage();
+    return;
+  }
+  const s = topScreen();
+  if (s && !busy) {
+    s.activate();
+  }
+}
+function uiCancel() {
+  if (msgActive) {
+    nextMessage();
+    return;
+  }
+  const s = topScreen();
+  if (!s || busy) {
+    return;
+  }
+  if (typeof s.back === "function") {
+    s.back();
+  } else if (s.back) {
+    pop();
+  }
+}
+function uiMenu() {
+  if (!msgActive) {
+    openAllActions(); // Tab: list all legal actions
+  }
+}
+
 document.addEventListener("keydown", ev => {
   if (document.querySelector("dialog[open]") || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) {
     return;
   }
+  setInputMode("key");
   const k = ev.key;
   const lower = k.toLowerCase();
   if (lower === "a" && !ev.repeat) {
@@ -1681,14 +1722,14 @@ document.addEventListener("keydown", ev => {
   if (msgActive) {
     if (["z", "x", "enter", " ", "escape", "backspace"].includes(lower)) {
       ev.preventDefault();
-      nextMessage();
+      uiConfirm();
     }
     return;
   }
   const s = topScreen();
   if (k === "Tab") {
     ev.preventDefault();
-    openAllActions();
+    uiMenu();
     return;
   }
   if (!s || busy) {
@@ -1700,22 +1741,195 @@ document.addEventListener("keydown", ev => {
   const map = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
   if (map[lower]) {
     ev.preventDefault();
-    s.nav(...map[lower]);
-    renderUi();
+    uiNav(...map[lower]);
   } else if (lower === "z" || lower === "enter" || lower === " ") {
     ev.preventDefault();
-    s.activate();
+    uiConfirm();
   } else if (lower === "x" || lower === "escape" || lower === "backspace") {
     ev.preventDefault();
-    if (typeof s.back === "function") {
-      s.back();
-    } else if (s.back) {
-      pop();
-    }
+    uiCancel();
   } else if (/^[1-9]$/.test(k)) {
     s.pick(Number(k));
   }
 });
+
+// ------------------------------------------------------------------ gamepad (Gamepad API)
+// Standard-mapping pads (Xbox / XInput, which Steam Link streams as, the Backbone, most others), laid out like
+// live PokéRogue's default pad config (vendor/pokerogue/src/configs/inputs/pad-xbox360.ts):
+//   D-pad / left stick  move the cursor            A (0)  confirm          B (1)  back / cancel
+//   Start (9)           all legal actions (= Tab)  Select / Back (8)  auto text on / off (= keyboard A)
+//   X, Y, LB, RB, LT, RT: live binds these to cycling (nature, Tera, form, shiny, gender, ability), which only
+//   exists on starter select; the play UI has none of those, so they do nothing here.
+// Every press calls the same uiNav / uiConfirm / uiCancel / uiMenu the keyboard uses, so the steps sent to the
+// server (and the recording) are identical. UI only.
+
+const PAD = { A: 0, B: 1, SELECT: 8, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
+const PAD_DEADZONE = 0.5;
+const PAD_REPEAT_DELAY = 350; // ms before a held direction starts repeating
+const PAD_REPEAT_EVERY = 110; // ms between repeats
+const padPrev = new Map(); // gamepad index -> Set of pressed button indices on the previous poll
+let padDir = null; // direction key ("l" | "r" | "u" | "d") currently held
+let padDirSince = 0;
+let padDirLast = 0;
+let padLoop = false;
+let inputMode = "key"; // "key" or "pad": whichever was used last; decides the button hints
+
+const padFieldBlocked = () =>
+  !!document.querySelector("dialog[open]") || document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLSelectElement;
+
+function setInputMode(mode) {
+  if (mode === inputMode) {
+    return;
+  }
+  inputMode = mode;
+  document.body.classList.toggle("pad-mode", mode === "pad");
+  updateFooterHints();
+  if (topScreen() instanceof EndScreen) {
+    renderUi();
+  }
+}
+
+function updatePadIndicator() {
+  const el = $("#padStatus");
+  if (!el || !navigator.getGamepads) {
+    return;
+  }
+  const list = [...navigator.getGamepads()].filter(Boolean);
+  el.classList.toggle("hidden", !list.length);
+  el.title = list.map(p => p.id).join("\n");
+}
+
+function updateFooterHints() {
+  const f = $("footer");
+  if (!f) {
+    return;
+  }
+  const st = $("#status")?.outerHTML ?? '<span id="status"></span>';
+  f.innerHTML =
+    (inputMode === "pad"
+      ? '<span><span class="pad dpad">✚</span> move</span><span><span class="pad a">A</span> confirm</span><span><span class="pad b">B</span> back</span>' +
+        '<span><span class="pad start">Start</span> all legal actions</span><span><span class="pad sel">Select</span> auto text</span>'
+      : "<span><kbd>←↑↓→</kbd> move</span><span><kbd>Z</kbd>/<kbd>Enter</kbd> confirm</span><span><kbd>X</kbd>/<kbd>Esc</kbd> back</span>" +
+        "<span><kbd>1</kbd>–<kbd>9</kbd> pick</span><span><kbd>Tab</kbd> all legal actions</span>") + st;
+  if (inputMode === "pad") {
+    status($("#status")?.textContent ?? "");
+  }
+}
+
+const padDown = (p, i) => !!p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.5);
+
+function padDirection(p) {
+  const ax = p.axes[0] ?? 0;
+  const ay = p.axes[1] ?? 0;
+  if (padDown(p, PAD.LEFT) || ax < -PAD_DEADZONE) {
+    return [-1, 0, "l"];
+  }
+  if (padDown(p, PAD.RIGHT) || ax > PAD_DEADZONE) {
+    return [1, 0, "r"];
+  }
+  if (padDown(p, PAD.UP) || ay < -PAD_DEADZONE) {
+    return [0, -1, "u"];
+  }
+  if (padDown(p, PAD.DOWN) || ay > PAD_DEADZONE) {
+    return [0, 1, "d"];
+  }
+  return null;
+}
+
+function padPoll(now) {
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  let dir = null;
+  const seen = new Set();
+  for (const p of list) {
+    if (!p || !p.connected) {
+      continue;
+    }
+    seen.add(p.index);
+    const prev = padPrev.get(p.index) ?? new Set();
+    const cur = new Set();
+    for (let i = 0; i < p.buttons.length; i++) {
+      if (padDown(p, i)) {
+        cur.add(i);
+      }
+    }
+    const pressedNow = [...cur].filter(i => !prev.has(i));
+    const d = padDirection(p);
+    if (d && !dir) {
+      dir = d;
+    }
+    if (pressedNow.length || (d && padDir !== d[2])) {
+      setInputMode("pad");
+    }
+    // a pad first seen while a button is held does not fire that button
+    if (!padPrev.has(p.index)) {
+      padPrev.set(p.index, cur);
+      continue;
+    }
+    padPrev.set(p.index, cur);
+    if (padFieldBlocked()) {
+      continue;
+    }
+    for (const i of pressedNow) {
+      if (i === PAD.A) {
+        uiConfirm();
+      } else if (i === PAD.B) {
+        uiCancel();
+      } else if (i === PAD.START) {
+        uiMenu();
+      } else if (i === PAD.SELECT) {
+        setAuto(!opts.auto);
+      }
+    }
+  }
+  for (const k of [...padPrev.keys()]) {
+    if (!seen.has(k)) {
+      padPrev.delete(k);
+    }
+  }
+  // held directions: move once, then auto-repeat after a delay
+  if (!dir) {
+    padDir = null;
+  } else if (dir[2] !== padDir) {
+    padDir = dir[2];
+    padDirSince = now;
+    padDirLast = now;
+    if (!padFieldBlocked()) {
+      uiNav(dir[0], dir[1]);
+    }
+  } else if (now - padDirSince >= PAD_REPEAT_DELAY && now - padDirLast >= PAD_REPEAT_EVERY) {
+    padDirLast = now;
+    if (!padFieldBlocked()) {
+      uiNav(dir[0], dir[1]);
+    }
+  }
+  if (padLoop) {
+    requestAnimationFrame(padPoll);
+  }
+}
+
+function padStartLoop() {
+  if (!padLoop) {
+    padLoop = true;
+    requestAnimationFrame(padPoll);
+  }
+}
+
+window.addEventListener("gamepadconnected", () => {
+  updatePadIndicator();
+  padStartLoop();
+});
+window.addEventListener("gamepaddisconnected", () => {
+  updatePadIndicator();
+});
+// Pads connected before the page loaded only show up after a button press in some browsers; poll lightly.
+if (navigator.getGamepads) {
+  setInterval(() => {
+    if ([...navigator.getGamepads()].some(Boolean)) {
+      padStartLoop();
+    }
+    updatePadIndicator();
+  }, 1000);
+}
 
 $("#screen").addEventListener("click", ev => {
   if (document.querySelector("dialog[open]")) {
