@@ -1907,10 +1907,12 @@ function padPoll(now) {
   }
 }
 
+// setInterval, not requestAnimationFrame: polling keeps working when the window is in the background
+// or streamed, where animation frames can be throttled or paused.
 function padStartLoop() {
   if (!padLoop) {
     padLoop = true;
-    requestAnimationFrame(padPoll);
+    setInterval(() => padPoll(performance.now()), 8);
   }
 }
 
