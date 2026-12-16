@@ -1902,9 +1902,6 @@ function padPoll(now) {
       uiNav(dir[0], dir[1]);
     }
   }
-  if (padLoop) {
-    requestAnimationFrame(padPoll);
-  }
 }
 
 // setInterval, not requestAnimationFrame: polling keeps working when the window is in the background
