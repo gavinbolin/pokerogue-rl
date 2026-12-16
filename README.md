@@ -347,6 +347,22 @@ page makes no outside requests):
   the API check confirms a run played with visuals replays identically without them.
 - `text.html` (link in the header) is the old plain-text view of the same run, handy for debugging.
 
+- **Controller (Gamepad API, UI only):** any standard-mapping gamepad works directly in the page, with no Steam
+  Input needed (Xbox / XInput, which Steam Link streams as, the Backbone in a phone browser, most others). The layout
+  follows live PokéRogue's default pad config (`vendor/pokerogue/src/configs/inputs/pad-xbox360.ts`):
+  the **D-pad** or **left stick** moves the cursor (stick deadzone 0.5; a held direction repeats after 350 ms, then every
+  110 ms), **A** confirms (like Z/Enter), **B** goes back / cancels (like X/Esc), **Start** opens the *all legal actions*
+  list (like Tab) and **Select / Back** turns Auto text on or off (like the keyboard A). X, Y, LB, RB, LT and RT are
+  live's cycling buttons (nature, Tera, form, shiny, gender, ability), which only exist on starter select, so they do
+  nothing here. Every button calls the same functions as the matching key, so the steps sent and the recording are the
+  same; keyboard and mouse keep working. While a controller was the last input, the footer shows controller prompts
+  (✚ move, A confirm, B back, Start, Select) instead of key hints, and the Game Over "New run" hint shows A; a key press
+  switches back to key hints. A small "controller" badge appears in the header while a pad is connected. Pads are polled
+  with a timer rather than animation frames, so input keeps working when the window is not focused. `window.__padPollNow`
+  is a test-only hook. Checked with `C:\Users\gavin\.PROJECT\Other\rl-gamepad\padcheck.mjs` (stubbed gamepad in
+  headless Edge: battle command / move select / party / Cancel, shop, stick deadzone, held-direction repeat, an 18-step
+  play-through whose logged records match the keyboard run apart from timing), screenshots in `runs/ui-shots-pad/`.
+
 Runs, resume and review work as before:
 
 - **New run** (`N`): enter a seed (leave it blank for a random one), then either keep the seeded random team
