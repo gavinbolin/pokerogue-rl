@@ -217,8 +217,16 @@ export const isDecision = (x: Decision | EndInfo): x is Decision => !(x as EndIn
  *                   after the common options for a fused member, on both picks): `unsplice:s` appended last, then a
  *                   confirm (`context.stage` `unsplice`: `unsplice_yes` unfuses, `unsplice_no`), both back to the
  *                   same splice screen and pick (processUnspliceOption)
+ *   live_cancel   - Cancel wherever the live game has it, on the existing `cancel` / `back` ids: `cancel` appended last on
+ *                   every party screen opened by an item (MODIFIER, EVOLUTION_ITEM, FORM_CHANGE_ITEM, TM, MOVE, REMEMBER_MOVE,
+ *                   folded SPLICE) and SELECT, returning to the reward screen with nothing used or paid
+ *                   (SelectModifierPhase.resetModifierSelect); `cancel` on the target menu (back to the command menu, and
+ *                   "all targets" asks for its confirm); `back` on the second mon's command menu in a double battle (back to
+ *                   the first mon, CommandPhase.cancel). FAINT_SWITCH and REVIVAL_BLESSING stay without one, as live
+ *                   (PartyUiHandler.allowCancel). Transfer mode also lists every mon / item that live lets you pick, and
+ *                   backing out of the target pick drops the item pick (clearTransfer)
  */
-export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice"] as const;
+export const ALL_FEATURES = ["learn_confirm", "item_transfer", "tera", "lock_rarities", "item_discard", "real_capture", "check_team", "rename", "pass_baton", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice", "live_cancel"] as const;
 export type Feature = (typeof ALL_FEATURES)[number];
 
 export interface EnvOptions {
@@ -662,7 +670,9 @@ export class EndlessEnv {
         if (found.apply.length === 0) {
           return this.end(`error: no legal actions at ${key}`);
         }
-        if (found.apply.length === 1) {
+        // live_cancel: a lone Cancel is still the player's press (live shows the screen), not a forced pick
+        const lone = found.apply.length === 1 ? found.decision.actions[0].id : "";
+        if (found.apply.length === 1 && !(this.has("live_cancel") && (lone === "cancel" || lone === "back") && found.decision.sub !== "FAINT_SWITCH")) {
           this.forced++;
           this.applyChoice(found, 0);
           idle = 0;
@@ -933,6 +943,13 @@ export class EndlessEnv {
     if (this.has("pause_evo")) {
       this.pauseActions(p);
     }
+    // Cancel on the second mon's command menu goes back to the first mon's (CommandPhase.cancel); on the first it does nothing.
+    if (this.has("live_cancel") && fieldIndex > 0) {
+      this.add(p, { id: "back", label: "Back" }, () => {
+        phase.cancel();
+        return true;
+      });
+    }
     return p;
   }
 
@@ -1084,9 +1101,16 @@ export class EndlessEnv {
     const targets: number[] = h.targets ?? [];
     const field = this.scene.getField();
     const p = this.base(phase, "target", { context: { moveId: h.move, move: allMoves[h.move]?.name } });
+    const cancel = () => {
+      // TargetSelectUiHandler Cancel: targetSelectCallback([]) -> SelectTargetPhase reopens this mon's command menu
+      if (this.has("live_cancel")) {
+        this.add(p, { id: "cancel", label: "Cancel" }, () => h.processInput(Button.CANCEL));
+      }
+      return p;
+    };
     if (h.isMultipleTargets) {
       this.add(p, { id: "target:all", label: "All targets" }, () => h.processInput(Button.ACTION));
-      return p;
+      return cancel();
     }
     for (const t of targets) {
       this.add(p, { id: `target:${t}`, label: field[t]?.name ?? `battler ${t}`, data: { battlerIndex: t } }, () => {
@@ -1094,7 +1118,7 @@ export class EndlessEnv {
         return h.processInput(Button.ACTION);
       });
     }
-    return p;
+    return cancel();
   }
 
   private rewardDecision(phase: any, h: AnyHandler): Pending {
@@ -1393,6 +1417,9 @@ export class EndlessEnv {
     if (party.length < 2) {
       return [];
     }
+    if (this.has("live_cancel")) {
+      return party.map((_, s) => s).filter(s => this.heldTransferable(s).length > 0); // live: any item can be picked up
+    }
     return party.map((_, s) => s).filter(s => this.heldTransferable(s).some((_, i) => this.targetsFor(s, i).length > 0));
   }
 
@@ -1432,7 +1459,7 @@ export class EndlessEnv {
     const from = x.from!;
     if (stage === "item") {
       items.forEach((it, i) => {
-        if (this.targetsFor(from, i).length) {
+        if (this.has("live_cancel") || this.targetsFor(from, i).length) {
           this.add(p, { id: `xfer_item:${i}`, label: `${safeName(it)} x${it.getStackCount()}`, data: itemInfo(it) }, () => ((this.xfer = { from, item: i }), true));
         }
       });
@@ -1471,7 +1498,8 @@ export class EndlessEnv {
         return true;
       });
     }
-    back(x.item !== "all" && x.qty != null && items[x.item as number]?.getStackCount() > 1 ? { from, item: x.item } : { from });
+    // live Cancel here is clearTransfer: the whole pick is dropped, back to choosing the giver
+    back(this.has("live_cancel") ? {} : x.item !== "all" && x.qty != null && items[x.item as number]?.getStackCount() > 1 ? { from, item: x.item } : { from });
     // live transfer target menu: Transfer + addCommonOptions (Rename, Pause Evolution) on every member.
     if (this.has("rename_more")) {
       this.renameActions(p, phase, "MODIFIER_TRANSFER");
@@ -1739,6 +1767,10 @@ export class EndlessEnv {
     if (this.has("splice_unsplice") && mode === PartyUiMode.SPLICE && picks > 0) {
       this.unspliceActions(p, phase);
     }
+    // PartyUiHandler.allowCancel: everything but FAINT_SWITCH / REVIVAL_BLESSING. Appended last (older indexes unchanged).
+    if (this.has("live_cancel") && picks > 0 && mode !== PartyUiMode.REVIVAL_BLESSING) {
+      cancel();
+    }
     this.slotTexts(p, h, mode);
     return p;
   }
@@ -1959,7 +1991,7 @@ function pickOption(h: AnyHandler, i: number): boolean {
   return false;
 }
 
-function describe(type: any): string | undefined {
+export function describe(type: any): string | undefined {
   try {
     return cleanText(type?.getDescription?.()) || undefined;
   } catch {

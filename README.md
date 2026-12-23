@@ -22,6 +22,9 @@ No heuristics live here. Policies so far: uniform-random over the legal actions,
 | `scripts/api-check.mjs` | End-to-end check of a running server over the TCP API (logs to `runs/apicheck/`). |
 | `sim/server.test.ts` | The server: one game process reused across runs; `reset` / `step` / `resume` / ... |
 | `ui/` | The human play UI (plain HTML/CSS/JS, no build step), served by the server: `index.html` + `game.js` + `game.css` is the PokéRogue-style screen; `text.html` is the old plain-text debug view. |
+| `sim/live.ts` | What the live handlers show beyond the legal actions: every reward and shop card with its text, refusal messages, cursor (`visual.live`, UI only, never logged). |
+| `ui/locale-en.js` | English UI texts copied from the pinned game by `scripts/gen-ui-locale.mjs` (`--check` tells if it is stale; rerun after moving the pin). |
+| `scripts/ui-live-check.mjs` | Drives the UI with keys and with a stubbed controller and checks menus, Cancel, texts and cursors against the live handlers; `--monkey N` plays N runs with random presses. |
 | `sim/visual.ts` | Presentation data for the UI (sprite / icon / arena keys, EXP bars, item icons, type-effectiveness hints). Never logged. |
 | `scripts/ui-shots.mjs` | Screenshots of the UI via a throwaway headless Edge/Chrome driven by keystrokes (needs a running server). |
 | `sim/vitest.config.ts` | Extends the game's own vitest config (mocked Phaser HEADLESS + jsdom) with `root = vendor/pokerogue`. |
@@ -228,7 +231,11 @@ full-party catch as live, "Yes" / "No" then the RELEASE party screen with Cancel
 folded `release:s`) and `splice_steps` (pass 7: DNA Splicers as live, pick a mon and Apply, then pick the partner and
 Splice, with Cancel / back at each step; the final id is still `splice:i+j`, so the RL slots 169–204 are unchanged) and
 `splice_unsplice` (pass 8: live SPLICE mode's Unsplice for a fused member, after the common options on both picks and
-the folded screen: `unsplice:s`, then a Yes / No confirm back to the same pick). Each feature only appends actions at the end of a
+the folded screen: `unsplice:s`, then a Yes / No confirm back to the same pick) and `live_cancel` (pass 11: Cancel wherever
+live has it: `cancel` on every reward / shop target screen, back to the rewards with nothing used or paid; `cancel` on the
+doubles target pick, back to the command menu, so a target pick with one option is asked too; `back` on the second
+mon's command menu, back to the first; a transfer pick may be a mon or item nobody can take, and `back` on the target
+pick drops it). Each feature only appends actions at the end of a
 list, so a log keeps its indexes under the features it recorded. New runs use all of them and list them in the `start` record (`features`). A run whose
 `start` has no `features` is replayed without them, so its old decision sequence is reproduced exactly; when
 such a run is resumed, the server switches it to all features at that point and writes them into the `resume`
@@ -325,17 +332,19 @@ page makes no outside requests):
   PP, power and accuracy of the highlighted one. Move names are tinted by effectiveness against the visible foe, with
   an `x2` / `x0.5` hint, as the game's type hints do. Moves you can't use are greyed out. **Ball** lists your balls
   with counts. **Pokémon** opens the party screen. Doubles get a target picker that makes the chosen sprite blink.
-- **Party screen** (switches, faint switches, item / TM / move targets, release when catching with a full party):
-  party slots with icons, HP bars, held items and fainted styling, plus the highlighted mon's types, ability, moves
-  and stats. Slots that aren't a legal choice are greyed out. If a slot has several choices (e.g. which move gets the
-  Ether), a sub-menu lists them.
-- **Reward screen:** item cards with icons and tier colours, the shop row with prices, Reroll / Skip / Manage Items,
-  and each item's description in the message box.
-- **Manage Items (transfer):** the party screen in transfer mode, like the game: pick the mon holding the item,
-  then the item (or All) in a window over the party, then how many if it is a stack, then the mon to give it to
-  (mons that can't take it are greyed). `X` goes back one step; **Done** returns to the rewards.
-- **Learn move:** "Should a move be forgotten and replaced with X?" Yes / No. Yes opens the move list (with the new
-  move's type, power and accuracy); `X` or "Don't learn" there, or No, leads to "Stop trying to teach X?" Yes / No,
+- **Menus follow the pinned game's own handlers** (`src/ui/handlers`): same options, order, texts, start cursor, wrapping and
+  Cancel. Texts come from `ui/locale-en.js`, item names and descriptions from the game itself (`visual.live`).
+  `X`/`Esc`/controller B answers No on a yes/no question, closes an option menu, and leaves a party screen where live
+  allows it (not on a faint switch or the biome choice).
+- **Party screen:** the live slot layout (one or two active mons left, the rest right, Cancel at the bottom right). A mon opens its
+  option menu; a pick the game refuses is still listed and answers with the game's message.
+- **Reward screen:** Reroll / Manage Items / Check Team / Lock Rarities, the rewards, then the shop, with the live cursor
+  movement. All items are listed, also ones you can't afford or use. There is no Skip button: Cancel asks "Are you sure
+  you want to skip taking an item?". Cancel on an item's party screen returns here with nothing used.
+- **Manage Items:** pick a mon, then an item (Left / Right sets how many) or All, then who gets it. The button under the
+  active mon switches between Transfer and Discard; Discard asks Yes / No first.
+- **Learn move:** "Should a move be forgotten and replaced with X?" Yes / No. Yes opens the move list (four
+  moves, then the new one); `X` or the new move there, or No, leads to "Stop trying to teach X?" Yes / No,
   where No asks again, as in the game.
 - **Biome choice and other prompts** use the game's option window.
 - **Keys:** arrows move, `Z`/`Enter`/`Space` confirm, `X`/`Esc`/right-click go back, and `1`–`9` pick the nth option in the
@@ -377,6 +386,10 @@ Runs, resume and review work as before:
   where a new session picked up.
 - Closing the page doesn't end the run: reload and it picks up again. Starting a new run leaves the old one
   paused and resumable.
+
+`node scripts/ui-live-check.mjs --url http://127.0.0.1:8765/` is the check for the current menus (screenshots in `runs/ui-live/`).
+The older `ui-shots` below presses fixed key sequences written for the menus before pass 11, so many of its shots no
+longer land on the screen they are named after.
 
 `node scripts/ui-shots.mjs` (with the server running) renders screenshots of the battle, fight menu, party,
 reward, battle text and, when they come up, catch-with-full-party, item target, doubles and game-over screens,
@@ -554,7 +567,7 @@ Stop-Train.bat                                         # ask every running train
 
 - **Features in training:** training and eval envs (`rl.env.PokeRogueEnv`, so `rl.ppo`, `rl.evaluate`, `rl.bc`
   eval, `rl.action_stats`, `rl.throughput`) ask the server for every live-UI feature except `check_team`, `rename`, `rename_party`,
-  `rename_more`, `pause_evo`, `release_steps`, `splice_steps` and `splice_unsplice` (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and
+  `rename_more`, `pause_evo`, `release_steps`, `splice_steps`, `splice_unsplice` and `live_cancel` (`TRAIN_EXCLUDED_FEATURES`; Gavin 2026-11-27): Check Team made bots waste moves and
   release mons, and bots can't type a name. `pause_evo` (pass 6) is left out like Check Team's own Pause Evolution
   until Gavin decides otherwise (it is a real choice, but a free toggle a random / early policy can loop on).
   `release_steps` and `splice_steps` (pass 7) are left out because the folded `release:s` / `splice:i+j` picks reach
@@ -616,6 +629,8 @@ live-default settings profile are done):
 |---|---|---|
 | Pokédex page: account parts | Pass 9 added the page (UI only, from the server's `dex` command, in the party and Check Team option menus after Summary / Swap as live). Not modelled: what comes from the live account (caught / unlocked colouring of abilities, egg moves and evolutions, the unlocked Natures list, Ribbons; those two options show a note), the sprite, shiny / form / gender cycling and candy upgrades | needs account data; the sim has none (same limit as starter select) |
 | Release message RNG | Live `doRelease` picks its goodbye line with `randInt(128)`, one RNG call the sim's release skips (both folded and `release_steps`) | tiny, but shifts the RNG of later turns, so it would change replays of runs with a release; waits on Gavin |
+| Summary: Swap Move / Forget Move | Live's Summary can reorder a mon's moves, and forget one during the reward phase. Not in the sim: it would need new action slots, and move order is what `move:i` means | waits on Gavin |
+| Cancelling an evolution | Live's B during the evolution animation stops it; the sim always completes it (Pause Evolution works) | small, one more yes/no per evolution |
 | Overflow room | Command menu with Baton + Rename + Pause Evolution can list up to 17 extra ids against 8 overflow slots (205-212); extras are dropped from the RL mask. Training has Rename / Pause off, so this only touches BC from human (all-feature) logs, where `rl.data` skips a chosen action that has no slot. 200-seed random stress with all features (pass 7, `runs/stress_pass7`): 4.9k of 62.5k chosen actions unmapped, all `pause_evo` (80 of them on the new RELEASE screen); the new `release_open` / `splice_from` / RELEASE `slot` / `cancel` ids always map. Training feature set (60 random episodes): 0 legal actions without a slot. Pass 8 (`runs/stress_pass8`): the same 4.9k of 62.5k (random play never opened Splicers with a fused member); `unsplice:s` also uses the overflow, so on a splice screen with Rename + Pause Evolution it is dropped first (e.g. 5 Rename + 4 Pause + 1 Unsplice = 10 ids for 8 slots); with only splice_unsplice on it fits | needs a layout decision (not changed) |
 | Starter select | Real starter screen with the account's unlocks: ability, nature, form, gender, shiny/variant, passive, egg moves, candy cost reductions | ~1–2 days to model starter config; the live account decides what is legal |
 | Browser adapter itself | Read on-screen state and press keys with animation timing | separate project, ~3–5 days |

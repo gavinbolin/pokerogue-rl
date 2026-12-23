@@ -116,3 +116,11 @@ th { color: var(--muted); font-weight: 500; }
 .pad.dpad { border-radius: 4px; }
 .pad-status { font-size: 11px; color: #8fe08f; border: 1px solid #5fbf5f; border-radius: 10px; padding: 1px 7px; white-space: nowrap; }
 .pad-status.hidden { display: none; }
+
+/* live party / reward screens */
+.pslot-main.short { height: 41px; background-image: url("/assets/images/ui/party_slot_main_short.png"); }
+.ptoggle { width: 75px; height: 25px; image-rendering: pixelated; cursor: pointer; }
+.ptext { white-space: normal !important; line-height: 14px !important; }
+.rcard { cursor: pointer; }
+.rcard .nm { left: -14px; right: -14px; text-align: center; font-size: 11px !important; line-height: 8px !important; }
+.rcard .nm span { font-size: 11px !important; line-height: 8px !important; color: inherit !important; }

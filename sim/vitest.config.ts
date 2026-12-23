@@ -58,12 +58,39 @@ function gamePathAliases(): Plugin {
   };
 }
 
+/**
+ * The game's test setup serves locales/en/*.json as ES module namespaces. JSON keys that are reserved words (ability
+ * "static", move "return", partyUiHandler "switch", ...) cannot be named exports, so they only exist under `default` and
+ * i18next showed the raw key ("static.name"). Serve `default` (the whole file) instead. Applied while vitest loads the
+ * file; the pinned game's own files stay untouched on disk.
+ */
+function fullLocaleFiles(): Plugin {
+  const from = "|| {};";
+  return {
+    name: "pokerogue-rl-full-locale-files",
+    enforce: "pre",
+    transform(code, id) {
+      if (!slash(id.split("?")[0]).endsWith("/test/setup/vitest.setup.ts")) {
+        return null;
+      }
+      const at = code.indexOf("const json = localeFiles[");
+      const end = at < 0 ? -1 : code.indexOf(from, at);
+      if (end < 0) {
+        console.warn("[sim] vitest.setup.ts changed: locale keys that are reserved words may show as raw keys");
+        return null;
+      }
+      const expr = code.slice(at + "const json = ".length, end + from.length - 1);
+      return { code: `${code.slice(0, at)}const json = (m => m.default ?? m)(${expr});${code.slice(end + from.length)}`, map: null };
+    },
+  };
+}
+
 export default defineConfig(async env => {
   const base = await gameConfig(env);
   return {
     ...base,
     root: gameRoot,
-    plugins: [...(base.plugins ?? []), gamePathAliases()],
+    plugins: [...(base.plugins ?? []), gamePathAliases(), fullLocaleFiles()],
     test: {
       ...base.test,
       name: "endless-sim",

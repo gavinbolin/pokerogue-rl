@@ -9,7 +9,6 @@ const A = p => `/assets/images/${p}`;
 const W = 320;
 const H = 180;
 const TIER_COLORS = ["#f8f8f8", "#4998f8", "#f8d038", "#f85858", "#e070f8", "#40e0d0"];
-const BALL_NAMES = ["Poké Ball", "Great Ball", "Ultra Ball", "Rogue Ball", "Master Ball", "Luxury Ball"];
 const STAGE = ["Atk", "Def", "SpA", "SpD", "Spe", "Acc", "Eva"];
 const CAT = ["physical", "special", "status"];
 
@@ -190,6 +189,7 @@ async function send(cmd, args) {
     receive(out);
     return out;
   } catch (e) {
+    chain = [];
     status(`<span class="err">${esc(e.message)}</span>`);
     return null;
   } finally {
@@ -214,6 +214,9 @@ function receive(out) {
   $("#title").classList.add("hidden");
   $("#runinfo").textContent = out.runId ? `${out.runId} · seed ${out.seed} · ${out.logFile ?? "not logged"}` : "";
   const msgs = (out.messages || []).filter(Boolean);
+  if (msgs.length && isScreenText(out, msgs[msgs.length - 1])) {
+    msgs.pop();
+  }
   if (!shown || !msgs.length) {
     msgQueue = [];
     msgActive = null;
@@ -224,6 +227,18 @@ function receive(out) {
   pendingApply = out;
   msgQueue = msgs.slice();
   nextMessage();
+}
+
+/** The question of a yes/no menu, or the hovered reward's description: live shows these with the menu, no key press between. */
+function isScreenText(out, text) {
+  const kind = out.decision?.kind;
+  if (["option", "learn_move", "catch_full"].includes(kind)) {
+    return /\?$/.test(text.trim());
+  }
+  const flat = s => String(s ?? "").replace(/\s+/g, " ").trim();
+  const L = out.visual?.live;
+  const descs = [...(L?.rewards ?? []), ...(L?.shop ?? [])].map(c => c.desc).concat((out.decision?.actions ?? []).map(a => a.data?.desc));
+  return kind === "reward" && descs.some(x => x && flat(x) === flat(text));
 }
 
 function nextMessage() {
@@ -478,19 +493,8 @@ function stageText(stages, left, top, alignRight = false) {
 
 /** Index of the legal action with this id (or matching predicate), or -1. */
 const findAction = (d, pred) => d.actions.findIndex(typeof pred === "function" ? pred : a => a.id === pred);
-const actionSlot = a => {
-  if (a.data && Number.isInteger(a.data.slot)) {
-    return a.data.slot;
-  }
-  if (a.data && Number.isInteger(a.data.from)) {
-    return a.data.from;
-  }
-  const m = a.id.match(/^(?:slot|release|switch):(\d+)/);
-  return m ? Number(m[1]) : null;
-};
-
 function msgBox(text, width = 296) {
-  return `<div class="msgbox"></div><div class="txt msgtext" style="width:${width}px">${esc(text)}</div>`;
+  return `<div class="msgbox"></div><div class="txt msgtext" style="width:${width}px">${esc(text).replace(/\n/g, "<br>")}</div>`;
 }
 function cursorAt(x, y) {
   return `<div class="cursor" style="left:${x}px;top:${y}px"></div>`;
@@ -568,75 +572,201 @@ function pop() {
 }
 const topScreen = () => screenStack[screenStack.length - 1];
 
+// ---- the live game's own English text (ui/locale-en.js, generated from the pinned game by scripts/gen-ui-locale.mjs)
+
+function T(key, vars = {}) {
+  const [ns, k] = key.split(":");
+  const s = window.LIVE_TEXT?.[ns]?.[k] ?? k;
+  return s.replace(/\{\{(\w+)\}\}/g, (_, v) => String(vars[v] ?? "")).replace(/\$/g, " ");
+}
+/** What the live screen shows beyond the legal actions (sim/live.ts); empty with a server from before it. */
+const live = () => resp?.visual?.live ?? {};
+const partyOf = d => (shown?.obs ?? d.obs)?.party ?? [];
+const nameOf = p => p?.nickname ?? p?.name ?? "";
+const money = n => "₽" + Number(n).toLocaleString("en-US");
+
+/** Cursor positions the live handlers keep between openings (command / fight / target per field position). */
+const uiMem = { cmd: [0, 0], fight: [0, 0], target: [null, null] };
+/** Party screen cursor, kept while the same party screen stays open across several decisions. */
+let partyMem = { group: null, cursor: 0, last: 0, left: 0, right: 0 };
+const partyGroup = d => (d?.kind !== "party" ? null : d.sub === "MODIFIER_TRANSFER" || d.sub === "DISCARD" ? "MANAGE" : d.sub);
+
+/** Several steps for one press (item + quantity + ...): each entry is an action id, or decision -> id | null (stop / skip). */
+let chain = [];
+function chooseChain(ids) {
+  chain = ids.slice();
+  nextInChain();
+}
+function nextInChain() {
+  const d = resp?.decision;
+  while (d && chain.length) {
+    const head = chain.shift();
+    const id = typeof head === "function" ? head(d) : head;
+    if (id == null) {
+      continue;
+    }
+    const i = findAction(d, id);
+    if (i < 0) {
+      chain = [];
+      return false;
+    }
+    choose(i);
+    return true;
+  }
+  return false;
+}
+
+/** A text over the current screen; any confirm / cancel closes it, then runs `then`. */
+class NoteScreen extends Screen {
+  constructor(base, text, then = null) {
+    super();
+    this.base = base;
+    this.text = text;
+    this.then = then;
+    this.items = [{ label: "", act: () => this.close() }];
+    this.back = () => this.close();
+  }
+  nav() {}
+  close() {
+    pop();
+    this.then?.();
+  }
+  render() {
+    const adv = '<div class="advance"></div>';
+    return this.base instanceof PartyScreen ? this.base.render(this.text) + adv : (this.base?.render() ?? "") + msgBox(this.text) + adv;
+  }
+}
+const note = (base, text, then) => push(new NoteScreen(base, text, then));
+const toRoot = () => {
+  screenStack.length = 1;
+  renderUi();
+};
+
+/**
+ * The live option window (option select, confirm, party option menu): cursor starts on the first entry, Up / Down wrap, and
+ * Cancel takes the last entry unless the screen blocks it. items: {label, act, desc?, color?, prefix?, turn?(dir)}.
+ */
+class OptionMenu extends Screen {
+  /** o: base (screen drawn underneath), text (message), cancel: fn | null (blocked) | undefined (last entry), onMove */
+  constructor(items, o = {}) {
+    super();
+    this.items = items;
+    this.o = o;
+    this.cursor = 0;
+    this.back = o.cancel === null ? null : (o.cancel ?? (() => this.items[this.items.length - 1].act?.()));
+  }
+  nav(dx, dy) {
+    const n = this.items.length;
+    if (dy) {
+      this.o.onMove?.(this.cursor);
+      this.cursor = (this.cursor + dy + n) % n;
+    } else if (dx) {
+      this.items[this.cursor]?.turn?.(dx);
+    }
+  }
+  render() {
+    const max = 9;
+    const n = this.items.length;
+    const party = this.o.base instanceof PartyScreen && !this.o.confirm;
+    const start = Math.max(0, Math.min(this.cursor - max + 1, n - max));
+    const rows = this.items.slice(start, start + max);
+    const label = it => (typeof it.label === "function" ? it.label() : it.label);
+    const w = Math.min(230, Math.max(party ? 94 : 60, ...this.items.map(it => textWidth((it.prefix ? it.prefix + "  " : "") + label(it)) + 30)));
+    const h = rows.length * 16 + 13;
+    const x = 319 - w;
+    const y = (party ? 179 : 131) - h;
+    const text = this.o.text ?? "";
+    const under = this.o.base ? this.o.base.render(this.o.base instanceof PartyScreen ? text : undefined, party ? 262 - Math.max(w - 56, 0) : undefined, true) : "";
+    const cur = this.items[this.cursor];
+    return (
+      under +
+      (this.o.base instanceof PartyScreen ? "" : msgBox(text)) +
+      win(x, y, w, h) +
+      rows
+        .map((it, k) => '<div class="txt item" data-i="' + (start + k) + '" style="left:' + (x + 19) + "px;top:" + (y + 9 + k * 16) + "px;" + (it.color ? "color:" + it.color + "!important" : "") + '">' + (it.prefix ? '<span class="pre">' + esc(it.prefix) + "</span> " : "") + esc(label(it)) + (it.suffix ? it.suffix() : "") + "</div>")
+        .join("") +
+      cursorAt(x + 8, y + 10 + (this.cursor - start) * 16) +
+      (start > 0 ? '<div class="txt smalltxt" style="left:' + (x + w - 14) + "px;top:" + (y + 3) + 'px">↑</div>' : "") +
+      (start + max < n ? '<div class="txt smalltxt" style="left:' + (x + w - 14) + "px;top:" + (y + h - 11) + 'px">↓</div>' : "") +
+      (cur?.desc ? win(1, 1, Math.max(120, x - 4), 62) + '<div class="txt smalltxt" style="left:9px;top:8px;width:' + (Math.max(120, x - 4) - 16) + 'px;white-space:normal;line-height:10px!important">' + esc(cur.desc) + "</div>" : "")
+    );
+  }
+}
+let measure = null;
+function textWidth(s) {
+  measure ??= document.createElement("canvas").getContext("2d");
+  measure.font = "16px emerald, monospace";
+  return Math.ceil(measure.measureText(s).width);
+}
+/** Yes / No (live ConfirmUiHandler): cursor on Yes, Cancel answers No. */
+const yesNo = (base, text, yes, no) =>
+  new OptionMenu([{ label: T("menu:yes"), act: yes }, { label: T("menu:no"), act: no }], { base, text, confirm: true });
+
 // ---- command (Fight / Ball / Pokémon / Run)
 
 class CommandScreen extends Screen {
   constructor(d) {
     super();
     this.d = d;
-    this.cols = 2;
-    const has = pre => d.actions.some(a => a.id === pre || a.id.startsWith(`${pre}:`));
+    const f = (this.f = d.context?.fieldIndex ?? 0);
+    const has = pre => d.actions.some(a => a.id === pre || a.id.startsWith(pre + ":"));
     const run = findAction(d, "run");
-    const known = /^(move|struggle|ball|switch|baton|rename|pause_evo|run|tera)(:|$)/;
-    const other = d.actions.map((a, i) => ({ a, i })).filter(x => !known.test(x.a.id));
     this.items = [
-      { label: "Fight", enabled: has("move") || has("struggle"), act: () => (has("move") ? push(new FightScreen(d)) : choose(findAction(d, "struggle"))) },
-      { label: "Ball", enabled: has("ball"), act: () => push(new BallScreen(d)) },
-      { label: "Pokémon", enabled: has("switch") || has("rename") || has("pause_evo"), act: () => push(new PartyScreen(d, { filter: a => /^(switch|baton|rename|pause_evo):/.test(a.id), back: true, prompt: "Choose a Pokémon to switch in.", menu: switchOption })) },
-      { label: "Run", enabled: run >= 0, act: () => choose(run) },
+      { label: T("commandUiHandler:fight"), act: () => push(new FightScreen(d)) },
+      { label: T("commandUiHandler:ball"), act: () => push(new BallScreen(d)) },
+      { label: T("commandUiHandler:pokemon"), act: () => push(switchScreen(d)) },
+      { label: T("commandUiHandler:run"), act: () => (run >= 0 ? choose(run) : note(this, live().run ?? T("battle:noEscapeForce"))) },
     ];
-    if (other.length) {
-      this.items.push({ label: "Other", enabled: true, act: () => push(new ListScreen(d, other.map(x => x.i), "Other actions", true)) });
-    }
     // Tera button (live: left of the command window once you hold a Tera Orb; it opens the fight menu in Tera mode)
     this.teraIdx = -1;
     if (has("tera")) {
-      this.teraIdx = this.items.length;
-      const only = d.actions.every(a => !a.id.startsWith("tera:") || a.id === "tera:struggle");
-      this.items.push({ label: "Tera", tera: true, enabled: true, act: () => (only ? choose(findAction(d, "tera:struggle")) : push(new FightScreen(d, true))) });
+      this.teraIdx = 4;
+      this.items.push({ label: "Tera", tera: true, act: () => push(new FightScreen(d, true)) });
     }
+    // live: back to Fight on a wave's first turn and after the Pokémon menu, else where it was
+    const c = d.turn <= 1 ? 0 : uiMem.cmd[f];
+    this.cursor = c === 2 || !this.items[c] ? 0 : c;
+    const back = findAction(d, "back"); // second mon of a double: back to the first mon's command
+    this.back = back >= 0 ? () => choose(back) : null;
   }
   nav(dx, dy) {
-    // as in CommandUiHandler: LEFT from Fight / Pokémon goes to Tera, RIGHT from Tera back to Fight
-    if (this.teraIdx >= 0 && dx < 0 && (this.cursor === 0 || this.cursor === 2)) {
-      this.cursor = this.teraIdx;
-      return;
+    // CommandUiHandler: a 2x2 grid without wrapping; LEFT from Fight / Pokémon goes to Tera, RIGHT from Tera to Fight
+    const c = this.cursor;
+    if (c === 4) {
+      this.cursor = dx > 0 ? 0 : 4;
+    } else if (dy) {
+      this.cursor = dy < 0 ? c % 2 : (c % 2) + 2;
+    } else if (dx < 0) {
+      this.cursor = c % 2 ? c - 1 : this.teraIdx >= 0 ? 4 : c;
+    } else if (dx > 0) {
+      this.cursor = c % 2 ? c : c + 1;
     }
-    if (this.cursor === this.teraIdx) {
-      if (dx > 0) {
-        this.cursor = 0;
-      }
-      return;
-    }
-    super.nav(dx, dy);
+    uiMem.cmd[this.f] = this.cursor;
+  }
+  activate(i = this.cursor) {
+    uiMem.cmd[this.f] = i;
+    super.activate(i);
   }
   render() {
-    const pos = [
-      [228, 141],
-      [276, 141],
-      [228, 157],
-      [276, 157],
-      [228, 125],
-    ];
-    const mon = this.d.context?.mon ?? "it";
+    const pos = [[228, 141], [276, 141], [228, 157], [276, 157]];
     const tt = this.d.context?.teraType;
     return (
-      msgBox(`What will ${mon} do?`, this.teraIdx >= 0 ? 170 : 196) +
+      msgBox(T("commandUiHandler:actionMessage", { pokemonName: this.d.context?.mon ?? "it" }), this.teraIdx >= 0 ? 170 : 196) +
       win(214, 132, 106, 48) +
       this.items
         .map((it, i) =>
           it.tera
-            ? `<div class="tera-btn item ${this.cursor === i ? "sel" : ""}" data-i="${i}" style="left:186px;top:142px" title="Terastallize (${esc(titleCase(tt ?? ""))})"><span class="typeico" style="position:absolute;left:-2px;top:6px;${typeCss(tt ?? "")}"></span></div>`
-            : `<div class="txt item ${it.enabled === false ? "disabled" : ""}" data-i="${i}" style="left:${pos[i][0]}px;top:${pos[i][1]}px">${esc(it.label)}</div>`,
+            ? `<div class="tera-btn item ${this.cursor === i ? "sel" : ""}" data-i="${i}" style="left:186px;top:142px" title="Tera ${esc(titleCase(tt ?? ""))}"><span class="typeico" style="position:absolute;left:-2px;top:6px;${typeCss(tt ?? "")}"></span></div>`
+            : `<div class="txt item" data-i="${i}" style="left:${pos[i][0]}px;top:${pos[i][1]}px">${esc(it.label)}</div>`,
         )
         .join("") +
-      (this.cursor === this.teraIdx ? cursorAt(178, 149) : cursorAt(pos[this.cursor][0] - 8, pos[this.cursor][1] + 1))
+      (this.cursor === 4 ? cursorAt(178, 149) : cursorAt(pos[this.cursor][0] - 8, pos[this.cursor][1] + 1))
     );
   }
 }
 
 const effColor = e => (e == null ? null : e === 0 ? "#888888" : e < 1 ? "#f89058" : e > 1 ? "#88f048" : null);
-const effText = e => (e == null ? "" : e === 0 ? "No effect" : `x${e}`);
+const effText = e => (e == null ? "" : T("fightUiHandler:effectivenessMultiplier", { effectiveness: e }));
 
 class FightScreen extends Screen {
   /** tera: the fight menu opened from the Tera button (moves send tera:i) */
@@ -644,49 +774,53 @@ class FightScreen extends Screen {
     super();
     this.d = d;
     this.tera = tera;
-    this.cols = 2;
     this.back = true;
-    const slot = d.context?.slot ?? 0;
-    this.mon = shown?.obs?.party?.[slot] ?? d.obs?.party?.[slot];
-    const moves = this.mon?.moves ?? [];
-    const pre = tera ? "tera" : "move";
+    this.f = d.context?.fieldIndex ?? 0;
+    const moves = partyOf(d)[d.context?.slot ?? 0]?.moves ?? [];
+    const struggle = findAction(d, tera ? "tera:struggle" : "struggle");
     this.items = [0, 1, 2, 3].map(i => {
-      const idx = findAction(d, `${pre}:${i}`);
-      return { label: moves[i]?.name ?? "-", move: moves[i], actionId: `move:${i}`, enabled: idx >= 0, act: () => this.pickMove(idx) };
+      const idx = findAction(d, (tera ? "tera:" : "move:") + i);
+      return {
+        label: moves[i]?.name ?? "-",
+        move: moves[i],
+        actionId: "move:" + i,
+        legal: idx >= 0 || struggle >= 0,
+        // live: every move can be picked; an unusable one answers why (Struggle when none is usable)
+        act: () => moves[i] && (idx >= 0 ? choose(idx) : struggle >= 0 ? choose(struggle) : live().moves?.[i] && note(this, live().moves[i])),
+      };
     });
+    this.cursor = d.turn <= 1 || !moves[uiMem.fight[this.f]] ? 0 : uiMem.fight[this.f];
   }
-  pickMove(idx) {
-    choose(idx);
+  nav(dx, dy) {
+    const c = this.cursor;
+    this.cursor = dy ? (dy < 0 ? c % 2 : (c % 2) + 2) : dx < 0 ? c - (c % 2) : dx > 0 ? c + 1 - (c % 2) : c;
+    uiMem.fight[this.f] = this.cursor;
+  }
+  activate(i = this.cursor) {
+    uiMem.fight[this.f] = i;
+    super.activate(i);
   }
   render() {
-    const pos = [
-      [18, 141],
-      [122, 141],
-      [18, 157],
-      [122, 157],
-    ];
+    const pos = [[18, 141], [122, 141], [18, 157], [122, 157]];
     const eff = resp?.visual?.effectiveness ?? {};
     const cur = this.items[this.cursor];
     const m = cur?.move;
     const effs = (eff[cur?.actionId] ?? []).filter(x => x != null);
     const best = effs.length ? Math.max(...effs) : null;
-    let info = "";
-    if (m) {
-      info = `<div class="typeico" style="left:236px;top:140px;${typeCss(m.type)}"></div>
-        <div class="catico" style="left:276px;top:141px;${catCss(m.category)}"></div>
-        <div class="txt" style="left:234px;top:154px">PP ${m.pp}/${m.ppMax}</div>
-        <div class="txt smalltxt" style="left:234px;top:167px">Pow ${m.power > 0 ? m.power : "-"} Acc ${m.accuracy > 0 ? m.accuracy : "-"}</div>
-        ${best != null ? `<div class="txt smalltxt" style="right:8px;top:157px;color:${effColor(best) ?? "#f8f8f8"}!important">${effText(best)}</div>` : ""}`;
-    }
+    const row = (label, v, y) => `<div class="txt smalltxt" style="left:234px;top:${y}px">${esc(label)}</div><div class="txt smalltxt" style="right:8px;top:${y}px">${esc(v)}</div>`;
+    const info = m
+      ? `<div class="typeico" style="left:234px;top:137px;${typeCss(m.type)}"></div><div class="catico" style="left:270px;top:139px;${catCss(m.category)}"></div>${best != null ? `<div class="txt smalltxt" style="right:8px;top:140px;color:${effColor(best) ?? "#f8f8f8"}!important">${effText(best)}</div>` : ""}` +
+        row(T("fightUiHandler:pp"), m.pp + "/" + m.ppMax, 151) + row(T("fightUiHandler:power"), m.power > 0 ? m.power : "---", 160) + row(T("fightUiHandler:accuracy"), m.accuracy > 0 ? m.accuracy : "---", 169)
+      : "";
     return (
       `<div class="msgbox"></div>` +
-      (this.tera ? `<div class="txt smalltxt" style="left:10px;top:132px;color:#f8a8f8!important">Terastallize → ${esc(titleCase(this.d.context?.teraType ?? ""))}</div>` : "") +
+      (this.tera ? `<div class="txt smalltxt" style="left:10px;top:132px;color:#f8a8f8!important">Tera ${esc(titleCase(this.d.context?.teraType ?? ""))}</div>` : "") +
       win(226, 132, 94, 48) +
       this.items
         .map((it, i) => {
           const es = (eff[it.actionId] ?? []).filter(x => x != null);
           const c = es.length ? effColor(Math.max(...es)) : null;
-          return `<div class="txt item ${it.enabled ? "" : "disabled"}" data-i="${i}" style="left:${pos[i][0]}px;top:${pos[i][1]}px;${c ? `color:${c}!important` : ""}">${esc(it.label)}</div>`;
+          return `<div class="txt item ${it.legal || !it.move ? "" : "disabled"}" data-i="${i}" style="left:${pos[i][0]}px;top:${pos[i][1]}px;${c ? `color:${c}!important` : ""}">${esc(it.label)}</div>`;
         })
         .join("") +
       cursorAt(pos[this.cursor][0] - 8, pos[this.cursor][1] + 1) +
@@ -695,221 +829,239 @@ class FightScreen extends Screen {
   }
 }
 
-class BallScreen extends Screen {
+/** Every ball with its count, then Cancel; a ball you have none of does nothing, a refused throw says why. */
+class BallScreen extends OptionMenu {
   constructor(d) {
-    super();
-    this.d = d;
-    this.back = true;
-    this.items = d.actions
-      .map((a, i) => ({ a, i }))
-      .filter(x => x.a.id.startsWith("ball:"))
-      .map(x => ({ label: BALL_NAMES[Number(x.a.id.slice(5))] ?? x.a.label, count: x.a.data?.count, icon: resp?.visual?.actionIcons?.[x.a.id], act: () => choose(x.i) }));
-    this.items.push({ label: "Cancel", act: () => pop() });
+    const L = live();
+    const root = topScreen();
+    const icons = ["pb", "gb", "ub", "rb", "mb"];
+    const names = ["pokeBall", "greatBall", "ultraBall", "rogueBall", "masterBall"];
+    const items = names.map((n, t) => {
+      const idx = findAction(d, "ball:" + t);
+      const count = L.balls?.[t] ?? d.actions[idx]?.data?.count ?? (d.obs?.balls?.[t] ?? 0);
+      return {
+        label: T("pokeball:" + n),
+        count,
+        icon: icons[t],
+        act: () => {
+          if (count <= 0) {
+            return;
+          }
+          const why = L.ball ?? (t < 4 ? L.ballStrong : null);
+          if (idx >= 0) {
+            choose(idx);
+          } else if (why) {
+            toRoot();
+            note(root, why);
+          }
+        },
+      };
+    });
+    items.push({ label: T("commandUiHandler:ballCancel"), act: () => pop() });
+    super(items, {});
+    this.root = root;
   }
   render() {
     const h = this.items.length * 16 + 12;
     const y = 132 - h;
     return (
-      msgBox("Throw which ball?", 196) +
-      win(196, y, 124, h) +
+      this.root.render() +
+      win(208, y, 112, h) +
       this.items
-        .map((it, i) => `${it.icon ? `<img class="px" src="${A(`items/${it.icon}.png`)}" style="left:204px;top:${y + 4 + i * 16 - 10}px;width:24px;height:24px" onerror="this.remove()">` : ""}<div class="txt item" data-i="${i}" style="left:226px;top:${y + 8 + i * 16}px">${esc(it.label)}${it.count != null ? ` x${it.count}` : ""}</div>`)
+        .map((it, i) => (it.icon ? `<img class="px" src="${A(`items/${it.icon}.png`)}" style="left:220px;top:${y + 2 + i * 16}px;width:20px;height:20px" onerror="this.remove()">` : "") + `<div class="txt item" data-i="${i}" style="left:${it.icon ? 242 : 226}px;top:${y + 8 + i * 16}px">${esc(it.label)}</div>${it.count != null ? `<div class="txt" style="right:8px;top:${y + 8 + i * 16}px">×${it.count}</div>` : ""}`)
         .join("") +
-      cursorAt(218, y + 9 + this.cursor * 16)
+      cursorAt(216, y + 9 + this.cursor * 16)
     );
   }
 }
 
+/** Target pick: the flashing sprite is the cursor. Up / Down change side, Left / Right move within it; Cancel reopens the command menu. */
 class TargetScreen extends Screen {
   constructor(d) {
     super();
     this.d = d;
-    this.cols = 4;
-    this.items = d.actions.map((a, i) => ({ label: a.label, a, act: () => choose(i) }));
+    this.items = d.actions.map((a, i) => ({ label: a.label, a, act: () => choose(i) })).filter(it => it.a.id.startsWith("target:"));
+    const cancel = findAction(d, "cancel");
+    this.back = cancel >= 0 ? () => choose(cancel) : null;
+    this.f = Math.max(0, d.context?.fieldIndex ?? 0);
+    const at = d.turn <= 1 ? -1 : this.at(uiMem.target[this.f]);
+    this.cursor = at >= 0 ? at : 0;
   }
-  keyFor(a) {
-    const bi = a?.data?.battlerIndex;
-    if (bi == null) {
-      return null;
+  bi(i = this.cursor) {
+    return this.items[i]?.a.data?.battlerIndex;
+  }
+  at(b) {
+    return this.items.findIndex(it => b != null && it.a.data?.battlerIndex === b);
+  }
+  nav(dx, dy) {
+    const b = this.bi();
+    if (b == null) {
+      return; // all targets at once: only confirm / cancel
     }
-    return bi >= 2 ? `e${bi - 2}` : `p${bi}`;
+    const first = pred => this.items.findIndex(it => pred(it.a.data.battlerIndex));
+    const to = dy < 0 ? (b < 2 ? first(t => t >= 2) : -1) : dy > 0 ? (b >= 2 ? first(t => t < 2) : -1) : dx < 0 ? (b % 2 ? this.at(b - 1) : -1) : b % 2 ? -1 : this.at(b + 1);
+    if (to >= 0) {
+      this.cursor = to;
+    }
+  }
+  activate(i = this.cursor) {
+    uiMem.target[this.f] = this.bi(i) ?? uiMem.target[this.f];
+    super.activate(i);
   }
   render() {
     sprites.forEach(s => s.el.classList.remove("target"));
-    const cur = this.items[this.cursor]?.a;
-    const key = this.keyFor(cur);
-    if (key) {
-      sprites.get(key)?.el.classList.add("target");
-    } else if (cur?.id === "target:all") {
-      sprites.forEach(s => s.el.classList.add("target"));
-    }
-    const move = this.d.context?.move ?? "the move";
+    const b = this.bi();
+    const keys = b == null ? null : [b >= 2 ? "e" + (b - 2) : "p" + b];
+    sprites.forEach((s, k) => (!keys || keys.includes(k)) && s.el.classList.add("target"));
     return (
-      `<div class="msgbox"></div><div class="txt" style="left:12px;top:139px">Target for ${esc(move)}:</div>` +
-      this.items.map((it, i) => `<div class="txt item" data-i="${i}" style="left:${22 + i * 74}px;top:157px">${esc(it.label)}</div>`).join("") +
-      cursorAt(14 + this.cursor * 74, 158)
+      `<div class="msgbox"></div>` +
+      this.items.map((it, i) => `<div class="txt item" data-i="${i}" style="left:${22 + i * 74}px;top:149px">${esc(it.label)}</div>`).join("") +
+      cursorAt(14 + this.cursor * 74, 150)
     );
   }
 }
 
-// ---- party screen (switch, faint switch, item / TM targets, release, ...)
-
-const PARTY_PROMPTS = {
-  FAINT_SWITCH: "Choose a Pokémon to send out.",
-  POST_BATTLE_SWITCH: "Choose a Pokémon to send out.",
-  MODIFIER: "Give the item to which Pokémon?",
-  TM_MODIFIER: "Teach the TM to which Pokémon?",
-  MOVE_MODIFIER: "Use it on which Pokémon's move?",
-  REMEMBER_MOVE_MODIFIER: "Which Pokémon should remember a move?",
-  RELEASE: "Release which Pokémon?",
-  REVIVAL_BLESSING: "Revive which Pokémon?",
-  SPLICE: "Splice which Pokémon?",
-  MODIFIER_TRANSFER: "Choose a Pokémon. (Transfer)",
-  DISCARD: "Choose a Pokémon. (Discard)",
-};
+// ---- party screen (live PartyUiHandler): every slot opens its option menu; slot 6 = Cancel, 7 = the Transfer / Discard button
 
 class PartyScreen extends Screen {
-  /** opts: filter(action) -> bool, back: true (pop) | action id (cancel action), prompt, cancelLabel */
+  /**
+   * o: open(slot) -> what confirming a slot does; cancel: fn | null (not allowed here, as live); toggle: {discard, act};
+   * text: message; slotText: string[] in place of the HP bars; picked: slot drawn as picked up; cursor: start slot
+   */
   constructor(d, o = {}) {
     super();
     this.d = d;
     this.o = o;
-    const party = (shown?.obs ?? d.obs)?.party ?? [];
-    this.party = party;
-    const filter = o.filter ?? (() => true);
-    this.bySlot = party.map(() => []);
-    const leftovers = [];
-    d.actions.forEach((a, i) => {
-      if (!filter(a)) {
-        return;
-      }
-      const s = actionSlot(a);
-      if (s != null && this.bySlot[s]) {
-        this.bySlot[s].push(i);
-      } else if (a.id !== o.cancelId) {
-        leftovers.push(i);
-      }
-    });
-    this.items = party.map((p, s) => ({
-      label: p.nickname ?? p.name,
-      enabled: this.bySlot[s].length > 0,
-      act: () => {
-        const acts = this.bySlot[s];
-        if (acts.length === 1 && !o.menu) {
-          choose(acts[0]);
-        } else {
-          const m = new ListScreen(d, acts, o.menu ? "Do what with this Pokémon?" : `${p.nickname ?? p.name}:`, true, o.menu ?? (a => a.label.replace(`${p.name}: `, "")));
-          if (o.menu) {
-            addSummary(m, p); // live addCommonOptions: Summary after the screen's own option (UI only, no action)
-          }
-          push(m);
-        }
-      },
-    }));
-    const cancelIdx = o.cancelId ? findAction(d, o.cancelId) : -1;
-    if (leftovers.length) {
-      this.items.push({ label: "More…", act: () => push(new ListScreen(d, leftovers, "Other choices", true)) });
+    this.party = partyOf(d);
+    this.back = o.cancel ?? null;
+    this.manage = !!o.toggle || partyGroup(d) === "MANAGE";
+    this.battlers = live().double ?? d.obs?.double ? 2 : 1;
+    this.keep = !!partyGroup(d);
+    this.m = this.keep ? partyMem : { cursor: 0, last: 0, left: 0, right: 0 };
+    this.items = this.party.map((p, s) => ({ label: nameOf(p), act: () => o.open?.(s) }));
+    this.items[6] = { label: T("partyUiHandler:cancelButton"), act: () => this.back?.() };
+    if (o.toggle) {
+      this.items[7] = { label: T(o.toggle.discard ? "partyUiHandler:discard" : "partyUiHandler:transfer"), act: o.toggle.act };
     }
-    if (o.toggle && o.toggle.idx >= 0) {
-      this.items.push({ label: o.toggle.label, toggle: true, act: () => choose(o.toggle.idx) });
+    if (o.cursor != null) {
+      this.m.cursor = o.cursor;
     }
-    this.cancelItem = this.items.length;
-    this.items.push({ label: o.cancelLabel ?? "Cancel", enabled: cancelIdx >= 0 || o.back === true, act: () => (cancelIdx >= 0 ? choose(cancelIdx) : pop()) });
-    this.back = this.items[this.cancelItem].enabled ? () => this.items[this.cancelItem].act() : null;
+    if (this.m.cursor < 6 && this.m.cursor >= this.party.length) {
+      this.m.cursor = this.party.length - 1;
+    }
+    this.cursor = this.m.cursor;
+  }
+  fixCursor() {}
+  setCur(c) {
+    if (c !== this.cursor) {
+      this.m.last = this.cursor;
+      this.cursor = this.m.cursor = c;
+    }
+  }
+  activate(i = this.cursor) {
+    if (this.items[i]) {
+      this.setCur(i);
+      this.items[i].act();
+    }
   }
   nav(dx, dy) {
-    // left column = slot 0, right column = slots 1..5, cancel at the bottom
-    const n = this.items.length;
-    const order = [...Array(n).keys()];
-    let c = this.cursor;
-    if (dx < 0 && c > 0 && c < this.party.length) {
-      c = 0;
-    } else if (dx > 0 && c === 0 && this.party.length > 1) {
-      c = 1;
-    } else if (dy) {
-      let k = order.indexOf(c);
-      for (let t = 0; t < n; t++) {
-        k = (k + dy + n) % n;
-        if (this.items[order[k]].enabled !== false) {
-          break;
-        }
-      }
-      c = order[k];
+    // PartyUiHandler.processPartyDirectionalInput
+    const n = this.party.length;
+    const bc = this.battlers;
+    const dbl = bc === 2;
+    const c = this.cursor;
+    const m = this.m;
+    if (m.last < bc) {
+      m.left = m.last;
+    } else if (m.last < 6) {
+      m.right = m.last;
     }
-    if (this.items[c]?.enabled !== false) {
-      this.cursor = c;
+    const btn = !!this.items[7];
+    if (dy < 0) {
+      if (btn && c === 1) {
+        this.setCur(dbl ? 0 : 7);
+      } else if (btn && c === 2) {
+        this.setCur(dbl ? 7 : 1);
+      } else if (btn && c === 6) {
+        this.setCur(n <= bc ? 7 : n - 1);
+      } else if (btn && c === 7) {
+        this.setCur(dbl && n > 1 ? 1 : 0);
+      } else {
+        this.setCur(c ? (c < 6 ? c - 1 : n - 1) : 6);
+      }
+    } else if (dy > 0) {
+      if (btn && c === 0) {
+        this.setCur(dbl && n > 1 ? 1 : 7);
+      } else if (btn && c === 1) {
+        this.setCur(dbl ? 7 : n > 2 ? 2 : 6);
+      } else if (btn && c === 7) {
+        this.setCur(n > bc ? bc : 6);
+      } else {
+        this.setCur(c < 6 ? (c < n - 1 ? c + 1 : 6) : 0);
+      }
+    } else if (dx < 0) {
+      if (c === 6) {
+        this.setCur(btn ? 7 : Math.min(m.left, n - 1));
+      } else if (c >= bc && c < 6) {
+        this.setCur(m.left);
+      }
+    } else if (dx > 0) {
+      if (c === 7 || n <= bc) {
+        this.setCur(6);
+      } else if (c < bc) {
+        this.setCur(m.right >= bc && m.right < n ? m.right : bc);
+      }
     }
   }
-  render() {
-    const html = [`<div class="overlay party"></div>`];
+  render(text, msgW = 262, menuOpen = false) {
+    const dbl = this.battlers === 2;
+    const short = dbl && this.manage;
+    const html = [`<div class="overlay party" style="background-image:url('${A(`ui/party_bg${short ? "_double_manage" : dbl ? "_double" : ""}.png`)}')"></div>`];
     const icons = [];
     this.party.forEach((p, s) => {
       const sel = this.cursor === s;
       const fnt = p.fainted || p.hp <= 0;
-      const main = s === 0;
-      const [x, y] = main ? [9, 31] : [143, 12 + 28 * (s - 1)];
-      const frame = (main ? 49 : 24) * ((fnt ? 2 : 0) + (sel ? 1 : 0));
-      const it = this.items[s];
+      const main = s < this.battlers;
+      const [x, y] = main ? [9, 31.5 - (dbl ? (short ? 20 : 8) : 0) + (short ? 47 : 64) * s] : [143, (dbl ? -56 : -16) + (dbl ? 36 : 28) * s];
+      const fh = main ? (short ? 41 : 49) : 24;
+      const frame = fh * ((this.o.picked === s ? 4 : fnt ? 2 : 0) + (sel ? 1 : 0));
       const frac = p.maxHp ? p.hp / p.maxHp : 0;
       const hpFrame = frac > 0.5 ? 0 : frac > 0.25 ? -3 : -6;
       const vis = resp?.visual?.party?.[s] ?? shown?.visual?.party?.[s];
       // Able / Not able / Learned in place of the HP bar (transfer target, TM / evolution / form item screens), as live
-      const slotText = Array.isArray(this.d.context?.slotText) ? this.d.context.slotText[s] ?? "" : null;
-      const held = (vis?.items ?? []).slice(0, 4).map((h, k) => `<img class="px" src="${A(`items/${h.icon}.png`)}" style="left:${main ? 92 - k * 9 : 120 - k * 9}px;top:${main ? 2 : 2}px;width:12px;height:12px" onerror="this.remove()" title="${esc(h.name)}">`).join("");
-      if (main) {
-        html.push(`<div class="pslot-main item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
-          <div id="picon-${s}" style="left:2px;top:4px"></div>
-          <div class="txt" style="left:34px;top:8px">${esc(p.nickname ?? p.name)}</div>
-          <div class="txt smalltxt" style="left:34px;top:21px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
-          ${slotText != null ? `<div class="txt slottext" style="left:34px;top:34px">${esc(slotText)}</div>` : `<div class="php" style="left:6px;top:33px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
-          <div class="txt smalltxt" style="right:8px;top:41px">${p.hp}/${p.maxHp}</div>`}${held}</div>`);
-      } else {
-        html.push(`<div class="pslot item ${it.enabled ? "" : "disabled"}" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
-          <div id="picon-${s}" style="left:4px;top:-4px"></div>
-          <div class="txt" style="left:44px;top:1px">${esc(p.nickname ?? p.name)}</div>
-          <div class="txt smalltxt" style="left:44px;top:14px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}</div>
-          ${slotText != null ? `<div class="txt slottext" style="left:90px;top:12px">${esc(slotText)}</div>` : `<div class="php" style="left:68px;top:15px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
-          <div class="txt smalltxt" style="right:14px;top:4px">${p.hp}/${p.maxHp}</div>`}${held}</div>`);
-      }
+      const st = this.o.slotText ? (this.o.slotText[s] ?? "") : null;
+      const up = short && main ? -8 : 0;
+      const at = main ? { nx: 24, ny: 10 + up, lx: 32, ly: 22 + up, hx: 8, hy: 31 + up, tx: 32, ty: 32 + up } : { nx: 21, ny: 2, lx: 29, ly: 13, hx: 72, hy: 6, tx: 94, ty: 6 };
+      html.push(`<div class="${main ? "pslot-main" : "pslot"}${short && main ? " short" : ""} item" data-i="${s}" style="left:${x}px;top:${y}px;background-position:0 -${frame}px">
+          <div id="picon-${s}" style="left:${main ? -12 : -14}px;top:${main ? -10 : -4}px"></div>
+          <div class="txt" style="left:${at.nx}px;top:${at.ny}px;max-width:${main ? 80 : 54}px;overflow:hidden">${esc(nameOf(p))}</div>
+          <div class="txt smalltxt" style="left:${at.lx - 8}px;top:${at.ly}px">Lv${p.level}${p.status ? ` ${esc(p.status)}` : ""}${p.fused ? " ◆" : ""}</div>
+          ${st != null ? `<div class="txt slottext" style="left:${at.tx}px;top:${at.ty}px">${esc(st)}</div>` : `<div class="php" style="left:${at.hx}px;top:${at.hy}px"><div class="fill" style="width:${Math.ceil(frac * 80)}px;background-position-y:${hpFrame}px"></div></div>
+          <div class="txt smalltxt" style="right:${main ? 5 : 6}px;top:${at.hy + 8}px">${p.hp}/${p.maxHp}</div>`}</div>`);
       if (vis?.icon) {
         icons.push([s, vis.icon]);
       }
     });
-    // Cancel / More
-    for (let i = this.party.length; i < this.items.length; i++) {
-      const it = this.items[i];
-      const isCancel = i === this.cancelItem;
-      const sel = this.cursor === i;
-      if (it.toggle) {
-        html.push(`<div class="pcancel item" data-i="${i}" style="left:204px;top:158px;width:56px;background-position:0 -${sel ? 16 : 0}px"><div class="txt" style="left:8px;top:3px">${esc(it.label)}</div></div>`);
-      } else if (isCancel) {
-        const label = it.label.length > 8 ? it.label.slice(0, 18) : it.label;
-        const wide = label.length > 8;
-        html.push(`<div class="pcancel item ${it.enabled === false ? "disabled" : ""}" data-i="${i}" style="left:${wide ? 226 : 262}px;top:158px;width:${wide ? 88 : 52}px;background-position:0 -${sel ? 16 : 0}px;background-size:${wide ? "88px 32px" : "auto"}"><div class="txt" style="left:16px;top:3px">${esc(label)}</div></div>`);
-      } else {
-        html.push(`<div class="txt item" data-i="${i}" style="left:150px;top:161px">${sel ? "▶ " : ""}${esc(it.label)}</div>`);
-      }
+    if (this.items[7]) {
+      const sel = this.cursor === 7;
+      html.push(`<div class="ptoggle item" data-i="7" style="left:${dbl ? 26 : 22}px;top:${dbl ? 109 : 94}px;background-image:url('${A(`ui/party_${this.o.toggle.discard ? "discard" : "transfer"}.png`)}');background-position:0 -${sel ? 25 : 0}px"><div class="txt" style="left:29px;top:6px">${esc(this.items[7].label)}</div></div>`);
     }
-    // details of the highlighted mon (a convenience the real party screen does not have)
-    const p = this.party[this.cursor];
-    if (p) {
-      const moves = (p.moves || []).map(m => `${esc(m.name)} ${m.pp}/${m.ppMax}`);
-      html.push(`<div class="txt smalltxt" style="left:10px;top:86px;line-height:10px!important">
-        ${p.types.map((t, i) => `<span class="typeico" style="position:absolute;left:${i * 34}px;top:0;${typeCss(t)}"></span>`).join("")}
-        <div style="left:0;top:17px">${esc(p.ability)}</div>
-        <div style="left:0;top:28px">${moves.slice(0, 2).join(" · ")}</div>
-        <div style="left:0;top:38px">${moves.slice(2, 4).join(" · ")}</div>
-        <div style="left:0;top:50px">${(p.stats || []).map((v, i) => `${["HP", "At", "Df", "SA", "SD", "Sp"][i]}${v}`).join(" ")}</div></div>`);
+    html.push(`<div class="pcancel item ${this.back ? "" : "disabled"}" data-i="6" style="left:265px;top:156px;background-position:0 -${this.cursor === 6 ? 16 : 0}px"><div class="txt" style="left:16px;top:1px">${esc(this.items[6].label)}</div></div>`);
+    const t = text ?? (this.cursor === 6 ? null : this.cursor === 7 ? T("partyUiHandler:changeMode") : (this.o.text ?? T("partyUiHandler:choosePokemon")));
+    if (t != null) {
+      const lines = t.includes("\n") || textWidth(t) > msgW - 18;
+      const h = lines ? 42 : 30;
+      html.push(win(1, 179 - h, msgW, h) + `<div class="txt ptext" style="left:10px;top:${179 - h + 8}px;width:${msgW - 16}px">${esc(t).replace(/\n/g, "<br>")}</div>`);
     }
-    const prompt = this.o.prompt ?? PARTY_PROMPTS[this.d.sub] ?? this.d.prompt ?? "Choose a Pokémon.";
-    // long prompts ("Are you sure you want to discard these items?") wrap onto two lines like the game's text box
-    const long = prompt.length > 30;
-    html.push(`<div class="txt${long ? " smalltxt" : ""}" style="left:8px;top:${long ? 155 : 161}px;width:190px;overflow:hidden;white-space:normal;${long ? "line-height:10px!important" : ""}">${esc(prompt)}</div>`);
+    void menuOpen;
     queueMicrotask(async () => {
       for (const [s, icon] of icons) {
-        const holder = document.getElementById(`picon-${s}`);
+        const holder = document.getElementById("picon-" + s);
         if (holder && !holder.firstChild) {
-          holder.appendChild(await iconCanvas(icon));
+          const c = await iconCanvas(icon);
+          if (!holder.firstChild) {
+            holder.appendChild(c);
+          }
         }
       }
     });
@@ -917,7 +1069,334 @@ class PartyScreen extends Screen {
   }
 }
 
-// ---- generic option window (learn move, biome, yes/no, sub-choices, "all actions")
+/** Live addCommonOptions: Summary, Pokédex, Rename, Pause / Unpause Evolution (the last two when this run has them). */
+function commonOptions(d, base, s, pre = "") {
+  const mon = base.party[s];
+  const out = [
+    { label: T("partyUiHandler:summary"), act: () => push(new SummaryScreen(mon, base)) },
+    { label: T("partyUiHandler:pokedex"), act: () => push(new DexScreen(mon)) },
+  ];
+  const ren = findAction(d, pre ? "check_rename" : "rename:" + s);
+  if (ren >= 0) {
+    out.push({ label: T("partyUiHandler:rename"), act: () => choose(ren) });
+  }
+  const evo = findAction(d, pre ? "check_evo" : "pause_evo:" + s);
+  if (evo >= 0) {
+    const paused = d.actions[evo].data?.paused;
+    out.push({
+      label: T(paused ? "partyUiHandler:unpauseEvolution" : "partyUiHandler:pauseEvolution"),
+      act: () => {
+        pop();
+        note(base, T(paused ? "partyUiHandler:unpausedEvolutions" : "partyUiHandler:pausedEvolutions", { pokemonName: nameOf(mon) }), () => choose(evo));
+      },
+    });
+  }
+  return out;
+}
+const cancelOption = (act = () => pop()) => ({ label: T("partyUiHandler:cancel"), act });
+const DO_WHAT = () => T("partyUiHandler:doWhatWithThisPokemon");
+
+/** Open a mon's option menu over the party screen; Cancel is its last entry. */
+const openMenu = (base, items, text = DO_WHAT(), extra = {}) => push(new OptionMenu([...items, cancelOption()], { base, text, ...extra }));
+
+/** Refuse a pick the way live does: the options close and the text shows over the party screen. */
+const refuse = (base, text) => {
+  pop();
+  if (text) {
+    note(base, text);
+  }
+};
+
+/** The command menu's Pokémon button (PartyUiMode.SWITCH): bench mons have Send Out [+ Pass Baton] first. */
+function switchScreen(d) {
+  const root = topScreen();
+  const base = new PartyScreen(d, {
+    cancel: () => pop(),
+    open: s => {
+      const items = [];
+      if (s >= base.battlers) {
+        const send = (id, label) => {
+          const i = findAction(d, id);
+          items.push({
+            label,
+            act: () => {
+              const L = live();
+              if (i >= 0) {
+                choose(i);
+              } else if (L.refuse?.[s]) {
+                refuse(base, L.refuse[s]);
+              } else if (L.switchTrap) {
+                toRoot();
+                note(root, L.switchTrap);
+              } else {
+                refuse(base, T("partyUiHandler:cannotSwitch"));
+              }
+            },
+          });
+        };
+        send("switch:" + s, T("partyUiHandler:sendOut"));
+        if (d.context?.baton) {
+          send("baton:" + s, T("partyUiHandler:passBaton"));
+        }
+      }
+      openMenu(base, [...items, ...commonOptions(d, base, s)]);
+    },
+  });
+  return base;
+}
+
+/** The screen's own option by party mode, with its live label. */
+const MODE_OPTION = { FAINT_SWITCH: "sendOut", POST_BATTLE_SWITCH: "sendOut", TM_MODIFIER: "teach", REVIVAL_BLESSING: "revive", RELEASE: "release", SELECT: "select" };
+const GOODBYE = ["goodbye", "byebye", "farewell", "soLong", "thisIsWhereWePart", "illMissYou", "illNeverForgetYou", "untilWeMeetAgain", "sayonara", "smellYaLater"];
+/** PartyUiHandler.getReleaseMessage's weights; shown only here, so it uses no game RNG. */
+const goodbye = name => {
+  const r = Math.random() * 128;
+  return T("partyUiHandler:" + GOODBYE[[20, 40, 60, 80, 100, 108, 116, 124, 127, 128].findIndex(x => r < x)], { pokemonName: name });
+};
+
+/** Every party screen that picks a mon for something: faint / post-battle switch, items, TMs, moves, release, revive. */
+function pickScreen(d) {
+  const cancel = findAction(d, "cancel");
+  const L = live();
+  const noEffect = T("partyUiHandler:anyEffect");
+  const base = new PartyScreen(d, {
+    cancel: cancel >= 0 ? () => choose(cancel) : null,
+    slotText: d.context?.slotText,
+    open: s => {
+      const mon = base.party[s];
+      if (d.sub === "MOVE_MODIFIER") {
+        const items = (mon.moves ?? []).map((m, k) => {
+          const i = findAction(d, "slot:" + s + "/move:" + k);
+          return { label: m.name + (L.showPp ? " " + m.pp + "/" + m.ppMax : ""), act: () => (i >= 0 ? choose(i) : refuse(base, L.refuse?.[s] ?? L.moveRefuse?.[s]?.[k] ?? noEffect)) };
+        });
+        openMenu(base, items, T("partyUiHandler:selectAMove"));
+        return;
+      }
+      if (d.sub === "REMEMBER_MOVE_MODIFIER") {
+        const acts = d.actions.filter(a => a.id.startsWith("slot:" + s + "/relearn:"));
+        const list = L.relearn?.[s] ?? acts.map(a => ({ name: a.label.replace(/^.*?: /, "") }));
+        const items = list.map((m, k) => {
+          const i = findAction(d, "slot:" + s + "/relearn:" + k);
+          return { label: m.name, prefix: m.level > 0 ? String(m.level) : "", desc: m.info, act: () => (i >= 0 ? choose(i) : refuse(base, L.refuse?.[s] ?? noEffect)) };
+        });
+        openMenu(base, items);
+        return;
+      }
+      const items = [];
+      const sw = d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH";
+      if (!sw || s >= base.battlers) {
+        const i = findAction(d, "slot:" + s);
+        const baton = d.actions.some(a => a.data?.baton);
+        items.push({
+          label: T("partyUiHandler:" + (sw && baton ? "passBaton" : (MODE_OPTION[d.sub] ?? "apply"))),
+          act: () => {
+            if (i < 0) {
+              refuse(base, L.refuse?.[s] ?? (sw ? T("partyUiHandler:noEnergy", { pokemonName: nameOf(mon) }) : noEffect));
+            } else if (d.sub === "RELEASE") {
+              pop();
+              note(base, goodbye(nameOf(mon)), () => choose(i));
+            } else {
+              choose(i);
+            }
+          },
+        });
+      }
+      openMenu(base, [...items, ...commonOptions(d, base, s)]);
+    },
+  });
+  return base;
+}
+
+/** A reward / shop item nobody can use: live still opens its party screen, refuses every mon, and Cancel goes back. */
+function uselessItemScreen(d, card) {
+  const base = new PartyScreen(d, {
+    cancel: () => pop(),
+    open: s => openMenu(base, [{ label: T("partyUiHandler:" + (card.option ?? "apply")), act: () => refuse(base, card.refuse?.[s] ?? T("partyUiHandler:anyEffect")) }, ...commonOptions(d, base, s)]),
+  });
+  return base;
+}
+
+/** DNA Splicers: Apply on the first mon, Splice on the partner; Unsplice on a fused one. */
+function spliceScreen(d) {
+  const from = d.context.from;
+  const first = d.context.stage === "from";
+  const cancel = findAction(d, first ? "cancel" : "back");
+  const base = new PartyScreen(d, {
+    cancel: cancel >= 0 ? () => choose(cancel) : null,
+    picked: first ? undefined : from,
+    open: s => {
+      const items = [];
+      if (first || s !== from) {
+        const i = findAction(d, first ? "splice_from:" + s : "splice:" + from + "+" + s);
+        items.push({ label: T(first ? "partyUiHandler:apply" : "partyUiHandler:splice"), act: () => (i >= 0 ? choose(i) : refuse(base, live().refuse?.[s] ?? T("partyUiHandler:anyEffect"))) });
+      }
+      items.push(...commonOptions(d, base, s));
+      const un = findAction(d, "unsplice:" + s);
+      if (un >= 0) {
+        items.push({ label: T("partyUiHandler:unsplice"), act: () => choose(un) });
+      }
+      openMenu(base, items, first ? T("partyUiHandler:selectAnotherPokemonToSplice") : DO_WHAT());
+    },
+  });
+  return base;
+}
+
+/** "Do you really want to ...?" Yes / No over the party screen, for a confirm the sim is already asking. */
+function partyConfirm(d, yes, no, text, after = null) {
+  const base = new PartyScreen(d, { cursor: d.context?.slot ?? undefined });
+  const y = findAction(d, yes);
+  return yesNo(base, text ?? d.prompt, () => (after ? note(base, after, () => choose(y)) : choose(y)), () => choose(findAction(d, no)));
+}
+
+/** Check Team (party CHECK mode): mon -> option menu -> swap target / Yes-No confirm. */
+function checkScreen(d) {
+  const { stage, slot } = d.context;
+  const party = partyOf(d);
+  const mon = party[slot];
+  if (stage === "rename") {
+    return new RenameScreen(d);
+  }
+  if (stage === "mon") {
+    const cancel = findAction(d, "cancel");
+    return new PartyScreen(d, { cancel: () => choose(cancel), open: s => choose(findAction(d, "check_mon:" + s)) });
+  }
+  const back = findAction(d, "back");
+  if (stage === "swap") {
+    const drop = () => chooseChain(["back", "back"]); // live: back to picking a mon, not to the first one's menu
+    const base = new PartyScreen(d, {
+      cancel: drop,
+      picked: slot,
+      open: s => {
+        const i = findAction(d, "check_swap:" + s);
+        if (s === slot) {
+          drop();
+        } else if (i >= 0) {
+          choose(i);
+        } else {
+          note(base, T("partyUiHandler:cannotSwitch"));
+        }
+      },
+    });
+    return base;
+  }
+  if (stage === "options") {
+    const base = new PartyScreen(d, { cursor: slot });
+    // live order: Summary, Swap, Pokédex, Rename, Pause Evolution, Unsplice, Release, form items, Cancel
+    const items = commonOptions(d, base, slot, "check");
+    if (party.length >= 2) {
+      const i = findAction(d, "check_swap");
+      items.splice(1, 0, { label: T("partyUiHandler:switch"), act: () => (i >= 0 ? choose(i) : note(base, T("partyUiHandler:cannotSwitch"), () => choose(back))) });
+    }
+    const un = findAction(d, "check_unsplice");
+    if (un >= 0) {
+      items.push({ label: T("partyUiHandler:unsplice"), act: () => choose(un) });
+    }
+    const rel = findAction(d, "check_release");
+    const onField = slot < base.battlers && !mon.fainted;
+    items.push({
+      label: T("partyUiHandler:release"),
+      // the sim never releases your last able mon (live lets you, and the run cannot go on)
+      act: () => (rel >= 0 ? choose(rel) : note(base, onField ? T("partyUiHandler:releaseInBattle") : "The sim keeps your last able Pokémon.", () => choose(back))),
+    });
+    d.actions.forEach((a, i) => a.id.startsWith("check_form:") && items.push({ label: a.label, a, act: () => choose(i) }));
+    items.push(cancelOption(() => choose(back)));
+    const menu = new OptionMenu(items, { base, text: DO_WHAT() });
+    // after a form item toggle live keeps this menu open with the cursor on that option
+    menu.cursor = Math.max(0, d.context.cursor ? items.findIndex(it => it.a?.id === d.context.cursor) : 0);
+    return menu;
+  }
+  if (stage === "release") {
+    return partyConfirm(d, "check_release_yes", "check_release_no", T("partyUiHandler:releaseConfirmation", { pokemonName: nameOf(mon) }), goodbye(nameOf(mon)));
+  }
+  return partyConfirm(d, "check_unsplice_yes", "check_unsplice_no");
+}
+
+/**
+ * Manage Items (Transfer / Discard): one menu per mon with "Item (quantity)", Left / Right change the quantity, All, Cancel.
+ * The sim asks item and quantity as separate steps, so confirming sends them together.
+ */
+function manageScreen(d) {
+  const c = d.context;
+  const discard = d.sub === "DISCARD";
+  const pre = discard ? "discard_" : "xfer_";
+  const party = partyOf(d);
+  const heldOf = s => live().held?.[s] ?? (s === c.from ? c.items : d.actions[findAction(d, pre + "from:" + s)]?.data?.items) ?? [];
+  const text = T(discard ? "partyUiHandler:partyDiscard" : "partyUiHandler:partyTransfer");
+  const untilFrom = [1, 2, 3].map(() => x => (partyGroup(x) === "MANAGE" && x.context?.stage !== "from" ? "back" : null));
+  const itemMenu = (base, s, inside) => {
+    const held = heldOf(s);
+    const qty = held.map(h => h.count);
+    const close = () => (inside ? chooseChain(untilFrom) : pop());
+    const go = k => {
+      const item = k === "all" ? null : held[k];
+      const steps = [...(inside ? [] : [pre + "from:" + s]), pre + "item:" + k, ...(item && item.count > 1 ? [pre + "qty:" + qty[k]] : [])];
+      if (!discard) {
+        chooseChain(steps);
+        return;
+      }
+      if (!inside) {
+        pop();
+      }
+      push(yesNo(base, T("partyUiHandler:discardConfirmation"), () => chooseChain([...steps, "discard_yes"]), () => (inside ? chooseChain(untilFrom) : pop())));
+    };
+    const items = held.map((h, k) => ({
+      label: h.name,
+      suffix: () => (h.count > 1 ? ` <span style="position:static${h.full ? ";color:#f89890!important" : ""}">(${qty[k]})</span>` : ""),
+      turn: dir => {
+        if (h.count > 1) {
+          qty[k] = ((qty[k] - 1 + dir + h.count) % h.count) + 1;
+        }
+      },
+      act: () => go(k),
+    }));
+    if (held.length > 1) {
+      items.push({ label: T("partyUiHandler:all") + " (" + held.length + ")", act: () => go("all") });
+    }
+    items.push(cancelOption(close));
+    return new OptionMenu(items, {
+      base,
+      text: T(discard ? "partyUiHandler:changeQuantityDiscard" : "partyUiHandler:changeQuantity"),
+      onMove: k => !discard && k < qty.length && (qty[k] = held[k].count), // live transfer mode resets it when you move on
+    });
+  };
+  if (c.stage === "from") {
+    const cancel = findAction(d, "cancel");
+    const mode = findAction(d, "xfer_mode");
+    const base = new PartyScreen(d, {
+      text,
+      cancel: () => choose(cancel),
+      toggle: mode >= 0 ? { discard, act: () => choose(mode) } : null,
+      open: s => push(itemMenu(base, s, false)),
+    });
+    return base;
+  }
+  if (c.stage === "item") {
+    return itemMenu(new PartyScreen(d, { text, cursor: c.from, toggle: { discard } }), c.from, true);
+  }
+  if (c.stage === "qty") {
+    // only reached when a run is resumed between the two steps
+    return new OptionMenu([...d.actions.map((a, i) => ({ label: a.id === "back" ? T("partyUiHandler:cancel") : a.label, act: () => choose(i) }))], { base: new PartyScreen(d, { text, cursor: c.from, toggle: { discard } }), text: d.prompt });
+  }
+  if (c.stage === "confirm") {
+    return partyConfirm(d, "discard_yes", "discard_no", T("partyUiHandler:discardConfirmation"));
+  }
+  // transfer target: Able / Not able on the slots; Transfer on a mon that cannot take it just ends the pick, as live
+  const base = new PartyScreen(d, {
+    text,
+    toggle: { discard: false, act: () => {} },
+    picked: c.from,
+    slotText: c.slotText,
+    cancel: () => chooseChain(untilFrom),
+    open: s => {
+      const i = findAction(d, "xfer_to:" + s);
+      openMenu(base, [{ label: T("partyUiHandler:transfer"), act: () => (i >= 0 ? choose(i) : chooseChain(untilFrom)) }, ...commonOptions(d, base, s)]);
+    },
+  });
+  void party;
+  return base;
+}
+
+// ---- generic option window over nothing in particular ("all legal actions", Pokédex lists)
 
 class ListScreen extends Screen {
   constructor(d, actionIdxs, title, back = false, labelFn = a => a.label, header = "") {
@@ -958,22 +1437,6 @@ class ListScreen extends Screen {
   }
 }
 
-/** addCommonOptions entries shown in a party option menu: Rename (rename_party / rename_more), Pause / Unpause Evolution (pause_evo),
- * and Unsplice on the DNA Splicers screen (splice_unsplice). */
-function commonOption(a) {
-  if (a.id.startsWith("unsplice:")) {
-    return "Unsplice";
-  }
-  if (a.id.startsWith("rename:")) {
-    return "Rename";
-  }
-  if (a.id.startsWith("pause_evo:")) {
-    return a.data?.paused ? "Unpause Evolution" : "Pause Evolution";
-  }
-  return null;
-}
-const hasCommon = d => d.actions.some(a => /^(rename|pause_evo|unsplice):/.test(a.id));
-
 const NATURES = ["Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed", "Impish", "Lax", "Timid", "Hasty", "Serious", "Jolly", "Naive", "Modest", "Mild", "Quiet", "Bashful", "Rash", "Calm", "Gentle", "Sassy", "Careful", "Quirky"];
 
 /**
@@ -981,16 +1444,20 @@ const NATURES = ["Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Doci
  * the shown observation, sends nothing to the sim and is not logged, so it has no action id and no RL slot.
  */
 class SummaryScreen extends Screen {
-  constructor(mon) {
+  /** base: the party screen it was opened from (Up / Down then go through the party, as live) */
+  constructor(mon, base = null) {
     super();
     this.mon = mon;
+    this.base = base;
     this.page = 0;
     this.items = [{ label: "", act: () => pop() }];
     this.back = true;
   }
-  nav(dx) {
+  nav(dx, dy) {
     if (dx) {
-      this.page = (this.page + dx + 3) % 3;
+      this.page = Math.max(0, Math.min(2, this.page + dx));
+    } else if (dy && this.base) {
+      this.mon = this.base.party[this.base.party.indexOf(this.mon) + dy] ?? this.mon;
     }
   }
   render() {
@@ -1014,7 +1481,7 @@ class SummaryScreen extends Screen {
       win(8, 8, 304, 150) +
       `<div class="txt" style="left:18px;top:14px">${esc(title)}</div><div class="txt smalltxt" style="left:220px;top:16px">◀ ${this.page + 1}/3 ▶</div>` +
       rows.map((r, k) => `<div class="txt smalltxt" style="left:18px;top:${34 + k * 14}px">${esc(r)}</div>`).join("") +
-      msgBox("Summary: ◀ ▶ page, X close")
+      msgBox(`${T("partyUiHandler:summary")}: ◀ ▶${this.base ? "  ▲ ▼" : ""}`)
     );
   }
 }
@@ -1127,7 +1594,7 @@ class DexScreen extends Screen {
       `No. ${x.dexNo}  ${x.name}${x.formName && x.formName !== x.name ? ` (${x.formName})` : ""}`,
       `${x.types.join(" / ")}${x.category ? `   ${x.category}` : ""}`,
       `Height: ${x.height} m   Weight: ${x.weight} kg`,
-      `Growth Rate: ${x.growthRate}`,
+      `Growth Rate: ${titleCase(String(x.growthRate))}`,
     ];
   }
   body() {
@@ -1167,173 +1634,35 @@ class DexListScreen extends ListScreen {
   }
 }
 
-/** Put "Summary" and "Pokédex" into a party option menu where live addCommonOptions has it: after the screen's own option, else first. */
-function addSummary(menu, mon) {
-  if (!mon) {
-    return;
-  }
-  const at = menu.items.length && !/^(Rename|Pause Evolution|Unpause Evolution|Unsplice|Cancel)$/.test(menu.items[0].label) ? 1 : 0;
-  menu.items.splice(at, 0, { label: "Summary", act: () => push(new SummaryScreen(mon)) }, { label: "Pokédex", act: () => push(new DexScreen(mon)) });
-}
-
-/** Party switch option menu label, as live: "Send Out" / "Pass Baton" (logs from before pass_baton keep their own label). */
-function switchOption(a) {
-  const c = commonOption(a);
-  if (c) {
-    return c;
-  }
-  if (a.id.startsWith("baton:") || a.data?.baton) {
-    return "Pass Baton";
-  }
-  return /^(Send out|Send Out|Switch to) /.test(a.label) ? "Send Out" : a.label;
-}
-
-/** Option menu labels on item-target party screens: Apply / Teach (TM), and Rename (rename_party). */
-const itemOption = d => a =>
-  commonOption(a) ?? (d.sub === "TM_MODIFIER" ? "Teach" : d.sub === "REVIVAL_BLESSING" ? "Revive" : d.sub === "RELEASE" ? "Release" : d.sub === "SPLICE" ? a.label : "Apply");
-
-/** DNA Splicers in two picks (splice_steps), with the live option menus (Apply / Splice + Rename / Pause Evolution). */
-function spliceScreen(d) {
-  const first = d.context.stage === "from";
-  const from = d.context.from;
-  const name = from != null ? (shown?.obs ?? d.obs)?.party?.[from] : null;
-  return new PartyScreen(d, {
-    filter: a => /^(splice_from|splice|rename|pause_evo|unsplice):/.test(a.id),
-    cancelId: first ? "cancel" : "back",
-    cancelLabel: first ? "Cancel" : "Back",
-    prompt: first ? "Splice which Pokémon?" : `Splice ${name?.nickname ?? name?.name ?? "it"} with which Pokémon?`,
-    menu: a => commonOption(a) ?? (a.id.startsWith("splice_from:") ? "Apply" : "Splice"),
-  });
-}
-
-/** A list of hand-made entries [{label, act}] (not 1:1 with actions); `back` runs on X / Esc. */
-function menuScreen(d, title, entries, back = null, header = "") {
-  const s = new ListScreen(d, [], title, false, a => a.label, header);
-  s.items = entries;
-  s.back = back;
-  return s;
-}
-
 /**
- * Learning a 5th move, the way the game asks it:
- *   "Should a move be forgotten and replaced with X?"  Yes -> pick the move to forget (X/Cancel = don't learn)
- *                                                      No  -> don't learn
- *   then (live setting, on by default) "Stop trying to teach X?"  Yes -> give up, No -> ask again.
+ * Learning a 5th move, as LearnMovePhase asks it: "Should a move be forgotten and replaced with X?" Yes -> the summary's move
+ * list with the new move as its fifth row (that row or Cancel = don't learn), No -> don't learn; then "Stop trying to teach X?"
+ * Yes = give up, No = ask again.
  */
 function learnMoveScreen(d) {
   const c = d.context || {};
-  const header = c.move ? `New: ${esc(c.move)} · ${esc(c.type != null ? titleCase(typeName(c.type)) : "")} · Pow ${c.power > 0 ? c.power : "-"} · Acc ${c.accuracy > 0 ? c.accuracy : "-"}` : "";
-  const mon = (shown?.obs ?? d.obs)?.party?.[c.slot];
-  const label = a => {
-    const m = a.id.match(/^forget:(\d+)/);
-    const mv = m && mon?.moves?.[Number(m[1])];
-    return mv ? `${a.label.replace(/^Forget /, "")}  (${titleCase(mv.type)} ${mv.power > 0 ? mv.power : "-"})` : a.label;
-  };
-  const keep = findAction(d, "keep");
-  const forgets = d.actions.map((a, i) => (a.id.startsWith("forget:") ? i : -1)).filter(i => i >= 0);
+  const moveName = c.move ?? "";
   if (d.sub === "stop_teaching") {
-    const stop = findAction(d, "stop");
-    const retry = findAction(d, "retry");
-    return menuScreen(d, d.prompt ?? "Stop trying to teach it?", [
-      { label: "Yes", act: () => choose(stop) },
-      { label: "No", act: () => choose(retry) },
-    ], () => choose(retry));
+    return yesNo(null, T("battle:learnMoveStopTeaching", { moveName }), () => choose(findAction(d, "stop")), () => choose(findAction(d, "retry")));
   }
+  const mon = partyOf(d)[c.slot];
+  const keep = findAction(d, "keep");
+  const row = m => ({
+    label: m.name,
+    suffix: () => ' <span class="smalltxt" style="position:static">' + (m.pp != null ? m.pp + "/" + m.ppMax : "") + "</span>",
+    desc: [titleCase(typeName(m.type ?? "")), titleCase(CAT[m.category] ?? ""), T("fightUiHandler:power") + " " + (m.power > 0 ? m.power : "---"), T("fightUiHandler:accuracy") + " " + (m.accuracy > 0 ? m.accuracy : "---")].filter(Boolean).join("   "),
+  });
   const moveList = () => {
-    const s = new ListScreen(d, forgets, "Which move should be forgotten?", false, label, header);
-    if (keep >= 0) {
-      s.items.push({ label: `Don't learn ${c.move ?? ""}`.trim(), act: () => choose(keep) });
-      s.back = () => choose(keep);
-    }
-    return s;
+    const items = [0, 1, 2, 3].flatMap(k => {
+      const i = findAction(d, "forget:" + k);
+      return i < 0 ? [] : [{ ...row(mon?.moves?.[k] ?? { name: d.actions[i].label.replace(/^Forget /, "") }), act: () => choose(i) }];
+    });
+    items.push({ ...row({ name: moveName, type: c.type, category: c.category, power: c.power, accuracy: c.accuracy }), color: "#f8b050", act: () => choose(keep) });
+    return new OptionMenu(items, { text: T("battle:learnMoveForgetQuestion") });
   };
-  if (d.kind === "forget_move" || keep < 0) {
-    return moveList();
-  }
-  return menuScreen(d, `Should a move be forgotten and replaced with ${c.move ?? "it"}?`, [
-    { label: "Yes", act: () => push(moveList()) },
-    { label: "No", act: () => choose(keep) },
-  ], () => choose(keep));
+  return d.kind === "forget_move" || keep < 0 ? moveList() : yesNo(null, T("battle:learnMoveReplaceQuestion", { moveName }), () => push(moveList()), () => choose(keep));
 }
 
-/** Transfer screen stages after the source mon: item list / quantity over the party screen. */
-class TransferListScreen extends ListScreen {
-  constructor(d, idxs, title, labelFn = a => a.label) {
-    super(d, idxs, title, false, labelFn, "");
-    this.noMsg = true;
-    this.party = new PartyScreen(d, { filter: () => false, prompt: title, back: true, cancelLabel: "Back" });
-    this.party.cursor = d.context?.from ?? d.context?.slot ?? 0;
-    const backIdx = findAction(d, "back");
-    if (backIdx >= 0) {
-      this.items.push({ label: "Back", act: () => choose(backIdx) });
-      this.back = () => choose(backIdx);
-    }
-  }
-  render() {
-    return this.party.render() + super.render();
-  }
-}
-
-function transferScreen(d) {
-  const stage = d.context?.stage;
-  const ids = pre => d.actions.map((a, i) => (a.id.startsWith(pre) ? i : -1)).filter(i => i >= 0);
-  if (stage === "from") {
-    return new PartyScreen(d, { filter: a => a.id.startsWith("xfer_from:"), cancelId: "cancel", cancelLabel: "Done", prompt: d.prompt, toggle: { label: "Discard", idx: findAction(d, "xfer_mode") } });
-  }
-  if (stage === "item") {
-    return new TransferListScreen(d, ids("xfer_item:"), d.prompt);
-  }
-  if (stage === "qty") {
-    return new TransferListScreen(d, ids("xfer_qty:"), d.prompt);
-  }
-  const items = d.context?.items ?? [];
-  const it = d.context?.item === "all" ? "all items" : items[d.context?.item]?.name ?? "the item";
-  const qty = d.context?.qty ? ` x${d.context.qty}` : "";
-  // with rename_more / pause_evo the live target menu (Transfer, Rename, Pause Evolution) opens per mon
-  const menu = hasCommon(d) ? a => commonOption(a) ?? "Transfer" : undefined;
-  const s = new PartyScreen(d, { filter: a => /^(xfer_to|rename|pause_evo):/.test(a.id), cancelId: "back", cancelLabel: "Back", prompt: `Give ${it}${qty} to?`, menu });
-  return s;
-}
-/** Check Team (party CHECK mode): mon -> option menu -> swap target / Yes-No confirm. */
-function checkScreen(d) {
-  const stage = d.context?.stage;
-  const ids = pre => d.actions.map((a, i) => (a.id.startsWith(pre) ? i : -1)).filter(i => i >= 0);
-  if (stage === "mon") {
-    return new PartyScreen(d, { filter: a => a.id.startsWith("check_mon:"), cancelId: "cancel", cancelLabel: "Done", prompt: d.prompt });
-  }
-  if (stage === "swap") {
-    return new PartyScreen(d, { filter: a => a.id.startsWith("check_swap:"), cancelId: "back", cancelLabel: "Back", prompt: d.prompt });
-  }
-  if (stage === "rename") {
-    return new RenameScreen(d);
-  }
-  if (stage === "options") {
-    // live order: (Summary) Swap (Pokédex) Rename Pause Evolution Unsplice Release form items, then Cancel
-    const rank = id => ["check_swap", "check_rename", "check_evo", "check_unsplice", "check_release"].indexOf(id.replace(/:.*/, "")) >>> 0;
-    const opts = d.actions.map((a, i) => (a.id.startsWith("check_") ? i : -1)).filter(i => i >= 0).sort((i, j) => rank(d.actions[i].id) - rank(d.actions[j].id) || i - j);
-    const s = new TransferListScreen(d, opts, d.prompt);
-    if (s.items.length && s.items[s.items.length - 1].label === "Back") {
-      s.items[s.items.length - 1].label = "Cancel";
-    }
-    const mon = (shown?.obs ?? d.obs)?.party?.[d.context?.slot];
-    if (mon) {
-      s.items.unshift({ label: "Summary", act: () => push(new SummaryScreen(mon)) }); // UI only, as live's first option
-      const swap = s.items[1]?.label === "Swap" ? 2 : 1;
-      s.items.splice(swap, 0, { label: "Pokédex", act: () => push(new DexScreen(mon)) }); // UI only, live: after Swap
-    }
-    // after a form item toggle live keeps this menu open with the cursor on that option
-    const at = d.context?.cursor ? s.items.findIndex(it => it.a?.id === d.context.cursor) : -1;
-    if (at >= 0) {
-      s.cursor = at;
-    }
-    return s;
-  }
-  const yes = d.actions.findIndex(a => a.id.endsWith("_yes"));
-  const no = d.actions.findIndex(a => a.id.endsWith("_no"));
-  const s = new TransferListScreen(d, [yes, no].filter(i => i >= 0), d.prompt);
-  s.back = () => choose(no);
-  return s;
-}
 /** Rename Pokémon (RenameFormUiHandler): Nickname input prefilled with the shown name, Rename / Cancel. */
 class RenameScreen extends Screen {
   constructor(d) {
@@ -1386,74 +1715,112 @@ class RenameScreen extends Screen {
     }
   }
 }
-/** Manage Items in Discard mode: mon -> item / All -> quantity -> "Are you sure?" Yes / No. */
-function discardScreen(d) {
-  const stage = d.context?.stage;
-  const ids = pre => d.actions.map((a, i) => (a.id.startsWith(pre) ? i : -1)).filter(i => i >= 0);
-  if (stage === "from") {
-    return new PartyScreen(d, { filter: a => a.id.startsWith("discard_from:"), cancelId: "cancel", cancelLabel: "Done", prompt: d.prompt, toggle: { label: "Transfer", idx: findAction(d, "xfer_mode") } });
-  }
-  if (stage === "item") {
-    return new TransferListScreen(d, ids("discard_item:"), d.prompt);
-  }
-  if (stage === "qty") {
-    return new TransferListScreen(d, ids("discard_qty:"), d.prompt);
-  }
-  const s = new TransferListScreen(d, [findAction(d, "discard_yes"), findAction(d, "discard_no")].filter(i => i >= 0), d.prompt);
-  const no = findAction(d, "discard_no");
-  s.back = () => choose(no);
-  return s;
-}
 const TYPES = ["NORMAL", "FIGHTING", "FLYING", "POISON", "GROUND", "ROCK", "BUG", "GHOST", "STEEL", "FIRE", "WATER", "GRASS", "ELECTRIC", "PSYCHIC", "ICE", "DRAGON", "DARK", "FAIRY", "STELLAR"];
 const typeName = t => (typeof t === "number" ? (TYPES[t] ?? "UNKNOWN") : String(t));
 
-// ---- reward screen
+// ---- reward screen (live ModifierSelectUiHandler)
 
+/**
+ * Rows, bottom to top: 0 = Reroll / Manage Items / Check Team / Lock Rarities, 1 = the rewards, 2+ = the shop (two rows: 3 is
+ * the first). Every reward and shop item is listed, usable or not. Cancel asks to skip the reward.
+ */
 class RewardScreen extends Screen {
   constructor(d) {
     super();
     this.d = d;
+    const L = live();
     const icons = resp?.visual?.actionIcons ?? {};
-    const mk = i => {
-      const a = d.actions[i];
-      return { label: a.label.replace(/^Buy /, ""), a, icon: icons[a.id], act: () => choose(i) };
-    };
-    const idx = pre => d.actions.map((a, i) => (a.id.startsWith(pre) ? i : -1)).filter(i => i >= 0);
-    this.rows = [idx("reward:").map(mk), idx("shop:").map(mk), d.actions.map((a, i) => (/^(reward|shop):/.test(a.id) ? -1 : i)).filter(i => i >= 0).map(mk)];
-    this.items = this.rows.flat();
-    this.row = this.rows.findIndex(r => r.length);
-    this.col = 0;
+    const card = a => ({ id: a.id, name: a.label.replace(/^Buy /, ""), desc: a.data?.desc ?? "", icon: icons[a.id], tier: a.data?.tier, cost: a.data?.cost, usable: true });
+    const legal = pre => d.actions.filter(a => a.id.startsWith(pre)).map(card);
+    const mk = c => ({ ...c, label: c.name, act: () => this.take(c) });
+    const rewards = (L.rewards ?? legal("reward:")).map(mk);
+    const shop = (L.shop ?? legal("shop:")).map(mk);
+    const lim = L.shopRow ?? 7;
+    const shopRows = shop.length ? [shop.slice(0, lim), shop.slice(lim)].filter(r => r.length) : [];
+    const act = id => findAction(d, id);
+    this.reroll = L.reroll?.cost ?? d.actions[act("reroll")]?.data?.cost ?? -1;
+    this.manage = L.manage ?? act("transfer") >= 0;
+    this.lock = L.lock ?? (act("lock_rarities") >= 0 ? !!d.context?.lockRarities : null);
+    const button = (key, id, desc) => ({ label: T("modifierSelectUiHandler:" + key), desc: T("modifierSelectUiHandler:" + desc), button: true, act: () => choose(act(id)) });
+    this.buttons = [button("reroll", "reroll", "rerollDesc"), button("manageItems", "transfer", "manageItemsDesc"), button("checkTeam", "check_team", "checkTeamDesc"), button("lockRarities", "lock_rarities", "lockRaritiesDesc")];
+    // no rewards at all: a Continue button in their place
+    this.cont = rewards.length ? null : { label: T("modifierSelectUiHandler:continueNextWaveButton"), desc: T("modifierSelectUiHandler:continueNextWaveDescription"), act: () => choose(act("skip")) };
+    this.rows = [this.buttons, rewards, ...shopRows.slice().reverse()];
+    this.shopRows = shopRows;
+    this.items = [...this.buttons, ...rewards, ...(this.cont ? [this.cont] : []), ...shopRows.flat()];
+    // the live handler stays open under the party screens, so its cursor survives a cancelled pick or a purchase
+    const at = L.cursor;
+    this.row = at && at.row >= 0 && at.row < this.rows.length ? at.row : 1;
+    this.col = at && at.col >= 0 && (this.rows[this.row][at.col] || !at.col) ? at.col : 0;
+    this.back = () => this.askSkip();
     this.sync();
   }
   sync() {
-    this.cursor = this.items.indexOf(this.rows[this.row]?.[this.col]);
+    this.cursor = this.items.indexOf(this.row === 1 && this.cont ? this.cont : this.rows[this.row][this.col]);
+  }
+  take(c) {
+    if (c.cost != null && c.cost > (this.d.obs?.money ?? Infinity)) {
+      return; // live: error sound, nothing opens
+    }
+    const i = findAction(this.d, c.id);
+    if (i >= 0) {
+      choose(i);
+    } else {
+      push(uselessItemScreen(this.d, c));
+    }
+  }
+  askSkip() {
+    push(yesNo(this, T("battle:skipItemQuestion"), () => choose(findAction(this.d, "skip")), () => pop()));
+  }
+  count(r) {
+    return r === 0 ? 3 : this.rows[r].length;
+  }
+  setRow(r) {
+    const last = this.row;
+    if (r === last) {
+      return;
+    }
+    let c = Math.round((this.col / Math.max(this.count(last) - 1, 1)) * (this.count(r) - 1));
+    const locks = this.lock != null;
+    if (r === 1 && this.cont) {
+      c = 0;
+    }
+    if (r === 0) {
+      c = this.cont ? 1 : c;
+      c = c === 1 && !this.manage ? 2 : c;
+      c = last > 1 && c === 0 && locks ? 3 : c;
+    }
+    if (r === this.rows.length - 1 && last === 0 && this.col === 3) {
+      c = 0;
+    }
+    this.row = r;
+    this.col = Math.max(0, c);
   }
   nav(dx, dy) {
-    // the bottom-right window (Reroll / Skip / Manage Items / Check Team / Lock Rarities): a vertical list,
-    // or two columns of up to three when there are more than three buttons
-    const nb = this.rows[2].length;
-    const per = nb > 3 ? Math.ceil(nb / 2) : nb;
-    if (this.row === 2 && dy && this.col + dy >= 0 && this.col + dy < nb && Math.floor((this.col + dy) / per) === Math.floor(this.col / per)) {
-      this.col += dy;
-      this.sync();
-      return;
-    }
-    if (this.row === 2 && dx && nb > 3) {
-      const k = this.col + dx * per;
-      this.col = k >= 0 && k < nb ? k : this.col;
-      this.sync();
-      return;
-    }
-    if (dy) {
-      let r = this.row;
-      for (let k = 0; k < 3; k++) {
-        r = (r + dy + 3) % 3;
-        if (this.rows[r].length) {
-          break;
-        }
+    // ModifierSelectUiHandler.processInput
+    const top = this.rows.length - 1;
+    const locks = this.lock != null;
+    if (dy < 0) {
+      if (this.row === 0 && this.col === 3) {
+        this.col = 0;
+      } else {
+        this.setRow(this.row < top ? this.row + 1 : 0);
       }
-      this.col = r === 2 ? (dy > 0 ? 0 : this.rows[2].length - 1) : Math.min(this.row === 2 ? 0 : this.col, this.rows[r].length - 1);
-      this.row = r;
+    } else if (dy > 0) {
+      if (this.row) {
+        this.setRow(this.row - 1);
+      } else if (locks && this.col === 0) {
+        this.col = 3;
+      } else {
+        this.setRow(top);
+      }
+    } else if (this.row === 0) {
+      const c = this.col;
+      this.col = dx < 0 ? (c === 0 ? 2 : c === 1 ? (locks ? 3 : 0) : c === 2 ? (this.manage ? 1 : 0) : 2) : c === 1 ? 2 : c === 2 ? 0 : this.manage ? 1 : 2;
+    } else if (this.row === 1 && this.cont) {
+      if (dx > 0) {
+        this.setRow(0);
+      }
     } else if (dx) {
       const n = this.rows[this.row].length;
       this.col = (this.col + dx + n) % n;
@@ -1462,63 +1829,69 @@ class RewardScreen extends Screen {
   }
   activate(i = this.cursor) {
     const it = this.items[i];
-    if (it) {
-      it.act();
+    if (!it) {
+      return;
     }
+    const r = it === this.cont ? 1 : this.rows.findIndex(x => x.includes(it));
+    this.row = r;
+    this.col = Math.max(0, this.rows[r].indexOf(it));
+    this.cursor = i;
+    it.act();
   }
   render() {
-    const html = [`<div class="overlay" style="background:#0007"></div>`, win(4, 4, 312, 126)];
-    const cardRow = (row, y, showCost) => {
-      const n = row.length;
-      const gap = Math.min(52, 300 / Math.max(1, n));
-      const x0 = 160 - (gap * n) / 2 + (gap - 50) / 2;
+    const html = [`<div class="overlay" style="background:#0009"></div>`];
+    const have = this.d.obs?.money ?? Infinity;
+    const two = this.shopRows.length > 1;
+    const cards = (row, y, shop) => {
+      const slice = 320 / (row.length + 2);
       row.forEach((it, k) => {
         const i = this.items.indexOf(it);
         const sel = i === this.cursor;
-        const tier = it.a.data?.tier;
-        const color = TIER_COLORS[tier] ?? "#c8c8c8";
-        html.push(`<div class="reward-card item ${sel ? "sel" : ""}" data-i="${i}" style="left:${Math.round(x0 + k * gap)}px;top:${y}px">
-          <div class="ball" style="background:radial-gradient(circle, ${color}55 0%, ${color}22 60%, transparent 70%)"></div>
-          ${it.icon ? `<img class="px" src="${A(`items/${it.icon}.png`)}" style="left:9px;top:2px;width:32px;height:32px" onerror="this.remove()">` : ""}
-          <div class="txt nm" style="color:${showCost ? "#f8f8f8" : color}!important">${esc(it.label)}</div>
-          ${showCost && it.a.data?.cost != null ? `<div class="txt smalltxt" style="left:0;top:45px;width:50px;text-align:center;color:#f8d030!important">₽${it.a.data.cost}</div>` : ""}
+        const size = shop ? 24 : 32;
+        const x = Math.round(slice * (k + 1.5));
+        const color = shop ? "#f8f8f8" : (TIER_COLORS[it.tier] ?? "#f8f8f8");
+        html.push(`<div class="rcard item ${sel ? "sel" : ""}" data-i="${i}" style="left:${x - Math.floor(slice / 2)}px;top:${y}px;width:${Math.floor(slice)}px;height:${shop ? 28 : 44}px">
+          ${it.icon ? `<img class="px" src="${A(`items/${it.icon}.png`)}" style="left:${Math.floor(slice / 2) - size / 2}px;top:${shop ? -6 : 0}px;width:${size}px;height:${size}px" onerror="this.remove()">` : ""}
+          <div class="txt nm" style="top:${shop ? 14 : 32}px;color:${color}!important"><span style="position:static">${esc(it.label)}</span></div>
+          ${shop && it.cost != null ? `<div class="txt nm" style="top:21px;color:${it.cost <= have ? "#e8e8a8" : "#f89890"}!important"><span style="position:static;color:inherit!important">${money(it.cost)}</span></div>` : ""}
         </div>`);
+        if (sel) {
+          html.push(cursorAt(x - size / 2 - 8, y + (shop ? 1 : 11)));
+        }
       });
     };
-    if (this.rows[0].length) {
-      cardRow(this.rows[0], 12, false);
+    this.shopRows.forEach((r, k) => cards(r, 10 + k * 31, true));
+    if (this.cont) {
+      html.push(`<div class="txt item" data-i="${this.items.indexOf(this.cont)}" style="left:136px;top:84px">${esc(this.cont.label)}</div>` + (this.row === 1 ? cursorAt(126, 85) : ""));
     } else {
-      html.push(`<div class="txt" style="left:16px;top:28px">No reward fits your party.</div>`);
+      cards(this.rows[1], two ? 70 : 58, false);
     }
-    if (this.rows[1].length) {
-      html.push(`<div class="txt smalltxt" style="left:14px;top:66px">Shop</div>`);
-      cardRow(this.rows[1], 70, true);
-    }
-    // bottom: description + reroll / skip window
-    const cur = this.items[this.cursor];
-    const desc = cur?.a?.data?.desc ?? (cur?.a?.id === "reroll" ? "Roll new rewards." : cur?.a?.id === "skip" ? "Take nothing this wave." : cur?.a?.id === "transfer" ? "Manage Pokémon held items (Transfer/Discard)." : cur?.a?.id === "check_team" ? "Check your team or use a form changing item." : "");
-    const n = this.rows[2].length;
-    const grid = n > 3;
-    html.push(`<div class="msgbox"></div><div class="txt msgtext smalltxt" style="width:${grid ? 116 : 186}px;line-height:10px!important;top:140px">${esc(desc)}</div>`);
-    // Reroll / Skip / Manage Items / Check Team / Lock Rarities: one column for up to three buttons,
-    // otherwise a wider window with two columns of up to three
-    const per = grid ? Math.ceil(n / 2) : n;
-    const wx = grid ? 130 : 206;
-    html.push(win(wx, 132, 320 - wx, 48));
-    const locked = resp?.decision?.context?.lockRarities;
-    this.rows[2].forEach((it, k) => {
-      const i = this.items.indexOf(it);
-      const sel = i === this.cursor;
-      const label = it.a.id === "reroll" ? `Reroll ₽${it.a.data?.cost ?? ""}${locked && !grid ? " (lock)" : ""}` : it.label;
-      const x = wx + 16 + Math.floor(k / per) * 94;
-      const y = per > 2 ? 137 + (k % per) * 13 : 140 + (k % per) * 14; // three rows fit the 48px window at 13px
-      html.push(`<div class="txt item" data-i="${i}" style="left:${x}px;top:${y}px">${esc(label)}</div>`);
-      if (sel) {
-        html.push(cursorAt(x - 9, y + 1));
+    const b = this.buttons;
+    const locks = this.lock != null;
+    const btn = (k, side, x, y, extra = "", style = "") => {
+      const w = textWidth(b[k].label);
+      const left = side === "l" ? x : x - w;
+      html.push(`<div class="txt item" data-i="${k}" style="left:${left}px;top:${y}px;${style}">${esc(b[k].label)}${extra}</div>`);
+      if (this.row === 0 && this.col === k) {
+        html.push(cursorAt(left - 8, y + 1));
       }
-    });
-    if (resp?.decision?.obs) {
-      html.push(`<div class="txt" style="right:14px;top:12px;color:#f8d030!important">₽${resp.decision.obs.money.toLocaleString()}</div>`);
+      return left;
+    };
+    const rc = this.reroll;
+    btn(0, "l", 12, locks ? 106 : 118, rc >= 0 ? ` <span style="position:static;color:${rc <= have ? "#e8e8a8" : "#f89890"}!important">${money(rc)}</span>` : "", rc < 0 ? "opacity:.5" : "");
+    if (locks) {
+      btn(3, "l", 12, 118, "", this.lock ? "color:#40c8f8!important" : "");
+    }
+    const left = btn(2, "r", 312, 118);
+    if (this.manage) {
+      btn(1, "r", left - 18, 118);
+    }
+    const cur = this.items[this.cursor];
+    const named = cur && !cur.button && cur !== this.cont;
+    const cost = named && cur.cost != null ? `   <span style="position:static;color:${cur.cost <= have ? "#e8e8a8" : "#f89890"}!important">${money(cur.cost)}</span>` : "";
+    html.push(`<div class="msgbox"></div>${named ? `<div class="txt" style="left:12px;top:138px;color:#f8d030!important">${esc(cur.label)}${cost}</div>` : ""}<div class="txt msgtext" style="width:296px;line-height:12px!important;top:${named ? 151 : 141}px">${esc(cur?.desc ?? "")}</div>`);
+    if (this.d.obs) {
+      html.push(`<div class="txt" style="right:4px;top:0;color:#e8e8a8!important">${money(this.d.obs.money)}</div>`);
     }
     return html.join("");
   }
@@ -1555,53 +1928,37 @@ function rootScreen(d) {
       if (d.sub === "CHECK" && d.context?.stage) {
         return checkScreen(d);
       }
-      if (d.sub === "DISCARD" && d.context?.stage) {
-        return discardScreen(d);
-      }
       if (d.context?.stage === "rename") {
         return new RenameScreen(d); // rename box over a battle switch / item-target / transfer / release screen
       }
-      if (d.sub === "MODIFIER_TRANSFER" && d.context?.stage) {
-        return transferScreen(d);
+      if ((d.sub === "DISCARD" || d.sub === "MODIFIER_TRANSFER") && d.context?.stage) {
+        return manageScreen(d);
       }
-      if (d.sub === "SPLICE" && d.context?.stage === "unsplice") {
-        // splice_unsplice: live "Do you really want to unsplice ...?" Yes / No, back to the same splice screen
-        const yes = findAction(d, "unsplice_yes");
-        const no = findAction(d, "unsplice_no");
-        const s = new TransferListScreen(d, [yes, no].filter(i => i >= 0), d.prompt);
-        s.back = () => choose(no);
-        return s;
+      if (d.sub === "SPLICE") {
+        if (d.context?.stage === "unsplice") {
+          return partyConfirm(d, "unsplice_yes", "unsplice_no"); // back to the same splice screen and pick
+        }
+        return d.context?.stage ? spliceScreen(d) : new ListScreen(d, all, T("partyUiHandler:choosePokemon"));
       }
-      if (d.sub === "SPLICE" && d.context?.stage) {
-        return spliceScreen(d); // splice_steps: Apply on the first mon, then Splice on the partner
+      return pickScreen(d);
+    case "catch_full": {
+      const open = findAction(d, "release_open");
+      if (open < 0) {
+        return new ListScreen(d, all, T("battle:partyFull", { pokemonName: d.context?.caught ?? "" }));
       }
-      if (d.sub === "FAINT_SWITCH" || d.sub === "POST_BATTLE_SWITCH") {
-        return new PartyScreen(d, { cancelId: "cancel", menu: switchOption });
-      }
-      if (hasCommon(d)) {
-        return new PartyScreen(d, { cancelId: "cancel", menu: itemOption(d) });
-      }
-      return new PartyScreen(d, { cancelId: "cancel" });
-    case "catch_full":
-      if (findAction(d, "release_open") >= 0) {
-        // release_steps: the live [Yes / No] prompt; Yes opens the RELEASE party screen
-        return new ListScreen(d, all, `${d.context?.caught ?? "The new Pokémon"}: your party is full. Release a Pokémon to make room?`, false, a => (a.id === "release_open" ? "Yes" : a.id === "keep_party" ? "No" : a.label));
-      }
-      return new PartyScreen(d, {
-        filter: a => /^(release|rename|pause_evo):/.test(a.id),
-        // live: after "Yes", the RELEASE party screen's option menu (Release, Rename, Pause Evolution)
-        menu: hasCommon(d) ? a => commonOption(a) ?? "Release" : undefined,
-        cancelId: "keep_party",
-        cancelLabel: "Don't keep",
-        prompt: `Release one to keep ${d.context?.caught ?? "the new Pokémon"}?`,
-      });
+      // live menu: Summary, Pokédex, Yes (pick one to release), No
+      const mon = live().caught?.species != null ? live().caught : null;
+      const info = mon ? [{ label: T("partyUiHandler:summary"), act: () => push(new SummaryScreen(mon)) }, { label: T("partyUiHandler:pokedex"), act: () => push(new DexScreen(mon)) }] : [];
+      return new OptionMenu([...info, { label: T("menu:yes"), act: () => choose(open) }, { label: T("menu:no"), act: () => choose(findAction(d, "keep_party")) }], { text: T("battle:partyFull", { pokemonName: d.context?.caught ?? "" }) });
+    }
     case "reward":
       return new RewardScreen(d);
     case "learn_move":
     case "forget_move":
       return learnMoveScreen(d);
     default:
-      return new ListScreen(d, all, d.prompt ?? titleCase(d.sub ?? d.kind));
+      // option / confirm menus (switch prompt, biome choice, ...): Cancel takes the last entry (No) unless live blocks it
+      return new OptionMenu(d.actions.map((a, i) => ({ label: a.label, act: () => choose(i) })), { text: d.prompt ?? titleCase(d.sub ?? d.kind), cancel: live().noCancel || d.kind === "biome" ? null : undefined });
   }
 }
 
@@ -1618,6 +1975,15 @@ function showDecision() {
     screenStack = [];
     renderUi();
     return;
+  }
+  if (chain.length) {
+    // part of one press that the sim takes as several steps: send the next one instead of showing a screen
+    setTimeout(() => nextInChain() || showDecision(), 0);
+    return;
+  }
+  const group = partyGroup(d);
+  if (group !== partyMem.group) {
+    partyMem = { group, cursor: 0, last: 0, left: 0, right: 0 };
   }
   const root = rootScreen(d);
   root.fixCursor();

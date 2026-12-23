@@ -95,8 +95,10 @@ def party_hp_frac(obs: dict) -> float:
 # picks into the live multi-step screens with Cancel; training keeps the one-pick forms (same outcomes, no Cancel
 # loops, same action meaning as the trained models). splice_unsplice (pass 8, Unsplice on the DNA Splicers screen) is
 # left out like Check Team's Unsplice: an optional undo that only throws a fusion away and lands in the overflow slots.
+# live_cancel (pass 11, Cancel on reward targets / target pick / second mon) is left out for the same reason as the other
+# Cancel steps: it only adds loops, and the trained models never saw it. Its ids use the existing cancel / back slots.
 # Human play (Play.bat) keeps every feature. pass_baton stays on.
-TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice")
+TRAIN_EXCLUDED_FEATURES = ("check_team", "rename", "rename_party", "rename_more", "pause_evo", "release_steps", "splice_steps", "splice_unsplice", "live_cancel")
 
 
 def parse_feature_list(s: str | None):

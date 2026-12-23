@@ -11,6 +11,7 @@ import type { Pokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
 import Phaser from "phaser";
 import type { Decision } from "./env.ts";
+import { type LiveInfo, liveInfo } from "./live.ts";
 
 export interface MonVisual {
   sprite: string; // path under images/pokemon/ without extension, e.g. "25" or "back/6-mega-x"
@@ -34,6 +35,8 @@ export interface Visual {
   actionIcons: Record<string, string>;
   /** command move action id -> effectiveness multiplier against each enemy on the field (null = status move) */
   effectiveness: Record<string, (number | null)[]>;
+  /** what the live screen shows beyond the legal actions (see live.ts) */
+  live?: LiveInfo;
 }
 
 const BALL_ICONS = ["pb", "gb", "ub", "rb", "mb", "pb"];
@@ -79,6 +82,9 @@ export function visualize(scene: BattleScene | undefined, d: Decision | null): V
   const rnd = Phaser.Math.RND.state();
   const counter = (scene as any).rngCounter;
   const seedOverride = (scene as any).rngSeedOverride;
+  const battle = scene.currentBattle as any;
+  const battleSeed = battle.battleSeed;
+  const battleSeedState = battle.battleSeedState;
   const mathRandom = Math.random;
   Math.random = () => 0.5;
   try {
@@ -156,10 +162,13 @@ export function visualize(scene: BattleScene | undefined, d: Decision | null): V
       playerItems,
       actionIcons,
       effectiveness,
+      live: d ? safe<LiveInfo | undefined>(() => liveInfo(scene, d), undefined) : undefined,
     };
   } finally {
     Math.random = mathRandom;
     Phaser.Math.RND.state(rnd);
+    battle.battleSeed = battleSeed;
+    battle.battleSeedState = battleSeedState;
     (scene as any).rngCounter = counter;
     (scene as any).rngSeedOverride = seedOverride;
   }
